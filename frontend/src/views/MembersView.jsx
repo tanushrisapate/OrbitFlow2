@@ -1,0 +1,317 @@
+import { useMemo, useState } from 'react'
+import Modal from '../components/Modal'
+import TopBar from '../components/TopBar'
+import { useOrbit } from '../context/useOrbit'
+import { AVATAR_PALETTES } from '../data/initialData'
+
+export default function MembersView() {
+  const { state, addMember, updateMember, removeMember } = useOrbit()
+
+  const [search, setSearch] = useState('')
+  const [roleFilter, setRoleFilter] = useState('all')
+  const [openMenuId, setOpenMenuId] = useState(null)
+  const [modalMode, setModalMode] = useState(null)
+
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [role, setRole] = useState('Member')
+  const [workspaceIds, setWorkspaceIds] = useState(['ws-product'])
+
+  const enrichedMembers = useMemo(() => {
+    return state.members.map((m) => {
+      const projectCount = state.projects.filter((p) => (p.memberIds || []).includes(m.id)).length
+      const taskCount = state.tasks.filter((t) => t.assigneeId === m.id).length
+      return { ...m, projectCount, taskCount }
+    })
+  }, [state.members, state.projects, state.tasks])
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return enrichedMembers.filter((m) => {
+      if (roleFilter !== 'all' && m.role !== roleFilter) return false
+      if (q && !m.name.toLowerCase().includes(q) && !m.email.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [enrichedMembers, roleFilter, search])
+
+  const openAddModal = () => {
+    setName('')
+    setEmail('')
+    setRole('Member')
+    setWorkspaceIds(state.workspaces[0] ? [state.workspaces[0].id] : [])
+    setModalMode({ type: 'create' })
+  }
+
+  const openEditModal = (member) => {
+    setName(member.name)
+    setEmail(member.email)
+    setRole(member.role)
+    setModalMode({ type: 'edit', member })
+    setOpenMenuId(null)
+  }
+
+  const toggleWorkspace = (id) => {
+    setWorkspaceIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    )
+  }
+
+  const handleSubmit = (e) => {
+    e.preventDefault()
+    if (!name.trim() || !email.trim()) return
+    if (modalMode.type === 'create') {
+      addMember({ name, email, role, workspaceIds })
+    } else if (modalMode.type === 'edit') {
+      updateMember(modalMode.member.id, {
+        name: name.trim(),
+        email: email.trim(),
+        role,
+      })
+    }
+    setModalMode(null)
+  }
+
+  return (
+    <div onClick={() => setOpenMenuId(null)}>
+      <TopBar
+        title="Members"
+        subtitle={`Manage your ${state.members.length} team collaborators across Orbit Flow workspaces.`}
+        rightSlot={
+          <button type="button" className="btn-primary" onClick={openAddModal}>
+            <i className="fa-solid fa-plus"></i>
+            Add Member
+          </button>
+        }
+      />
+
+      <section className="toolbar-row">
+        <div className="search-box">
+          <i className="fa-solid fa-magnifying-glass"></i>
+          <input
+            type="text"
+            placeholder="Search members by name or email..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+
+        <select
+          className="select-control"
+          aria-label="Filter by role"
+          value={roleFilter}
+          onChange={(e) => setRoleFilter(e.target.value)}
+        >
+          <option value="all">All Roles</option>
+          <option value="Admin">Admins</option>
+          <option value="Member">Members</option>
+        </select>
+      </section>
+
+      {filtered.length === 0 ? (
+        <div className="empty-box">
+          <i className="fa-solid fa-users"></i>
+          <h4>No team members found</h4>
+          <p>Adjust your filter or invite a new member to your workspace.</p>
+          <button type="button" className="btn-primary" onClick={openAddModal}>
+            <i className="fa-solid fa-plus"></i> Add Member
+          </button>
+        </div>
+      ) : (
+        <section className="members-table-wrapper">
+          <table className="members-table">
+            <thead>
+              <tr>
+                <th className="member-heading">Member</th>
+                <th>Role</th>
+                <th>Projects</th>
+                <th>Tasks</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              {filtered.map((member) => {
+                const palette =
+                  AVATAR_PALETTES[(member.paletteIndex || 0) % AVATAR_PALETTES.length]
+                return (
+                  <tr key={member.id}>
+                    <td className="member-cell">
+                      <div className="member-info">
+                        <div
+                          className="member-avatar"
+                          style={{ background: palette.bg, color: palette.color }}
+                        >
+                          {member.initials}
+                        </div>
+                        <div>
+                          <h3>{member.name}</h3>
+                          <p>{member.email}</p>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className={`role-badge ${
+                          member.role === 'Admin' ? 'admin-role' : 'member-role'
+                        }`}
+                        style={{ border: 'none' }}
+                        title="Click to toggle role"
+                        onClick={() =>
+                          updateMember(member.id, {
+                            role: member.role === 'Admin' ? 'Member' : 'Admin',
+                          })
+                        }
+                      >
+                        {member.role}
+                      </button>
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{member.projectCount}</td>
+                    <td style={{ fontWeight: 600 }}>{member.taskCount}</td>
+                    <td
+                      className="action-cell"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        className="more-btn"
+                        aria-label={`Actions for ${member.name}`}
+                        onClick={() =>
+                          setOpenMenuId((prev) => (prev === member.id ? null : member.id))
+                        }
+                      >
+                        <i className="fa-solid fa-ellipsis-vertical"></i>
+                      </button>
+
+                      {openMenuId === member.id && (
+                        <div className="popover-menu compact" style={{ right: 16 }}>
+                          <button
+                            type="button"
+                            className="popover-item"
+                            onClick={() => openEditModal(member)}
+                          >
+                            <i className="fa-regular fa-pen-to-square"></i>
+                            <span>Edit Details</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="popover-item"
+                            onClick={() => {
+                              updateMember(member.id, {
+                                role: member.role === 'Admin' ? 'Member' : 'Admin',
+                              })
+                              setOpenMenuId(null)
+                            }}
+                          >
+                            <i className="fa-solid fa-user-shield"></i>
+                            <span>
+                              Make {member.role === 'Admin' ? 'Member' : 'Admin'}
+                            </span>
+                          </button>
+                          {member.id !== 'm-ts' && (
+                            <button
+                              type="button"
+                              className="popover-item danger"
+                              onClick={() => {
+                                setOpenMenuId(null)
+                                removeMember(member.id)
+                              }}
+                            >
+                              <i className="fa-regular fa-trash-can"></i>
+                              <span>Remove Member</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {modalMode && (
+        <Modal
+          title={modalMode.type === 'create' ? 'Invite Team Member' : 'Edit Member'}
+          onClose={() => setModalMode(null)}
+        >
+          <form onSubmit={handleSubmit}>
+            <div className="form-group">
+              <label htmlFor="mem-name">Full Name</label>
+              <input
+                id="mem-name"
+                className="form-input"
+                type="text"
+                required
+                placeholder="e.g., Kabir Mehta"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+
+            <div className="form-row-2">
+              <div className="form-group">
+                <label htmlFor="mem-email">Email</label>
+                <input
+                  id="mem-email"
+                  className="form-input"
+                  type="email"
+                  required
+                  placeholder="kabir@orbitflow.com"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+
+              <div className="form-group">
+                <label htmlFor="mem-role">Role</label>
+                <select
+                  id="mem-role"
+                  className="form-select"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                >
+                  <option value="Member">Member</option>
+                  <option value="Admin">Admin</option>
+                </select>
+              </div>
+            </div>
+
+            {modalMode.type === 'create' && (
+              <div className="form-group">
+                <label>Assign to Workspaces</label>
+                <div className="chip-picker">
+                  {state.workspaces.map((ws) => (
+                    <button
+                      key={ws.id}
+                      type="button"
+                      className={`picker-chip ${
+                        workspaceIds.includes(ws.id) ? 'selected' : ''
+                      }`}
+                      onClick={() => toggleWorkspace(ws.id)}
+                    >
+                      <span>{ws.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="modal-footer">
+              <button type="button" className="btn-secondary" onClick={() => setModalMode(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-primary">
+                {modalMode.type === 'create' ? 'Add Member' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  )
+}
