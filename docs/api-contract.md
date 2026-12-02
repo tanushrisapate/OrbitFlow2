@@ -1,0 +1,135 @@
+# Orbit Flow API Contract (Draft)
+
+> **Status:** Target contract for the planned FastAPI backend. The React frontend currently runs with client-side state persisted to `localStorage` (`orbitflow_state_v1`) in `frontend/src/context/OrbitContext.jsx`.
+
+## Conventions
+
+- **Base URL:** `${VITE_API_BASE_URL}` (default `http://localhost:8000/api/v1`)
+- **Content type:** `application/json`
+- **Timestamps:** ISO-8601 UTC strings (e.g. `2026-12-02T12:00:00Z`); date-only fields (`dueDate`) use `YYYY-MM-DD`.
+- **Authentication (planned):** `Authorization: Bearer <access_token>`
+- **Errors:** Standard FastAPI JSON responses (`400`, `401`, `403`, `404`, `422`) with `{ "detail": "<message>" }`.
+
+---
+
+## Health
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/health` | Service readiness check (`{ "status": "ok" }`) |
+
+---
+
+## Workspaces
+
+**Resource shape:**
+```json
+{
+  "id": "ws-product",
+  "name": "Product Team",
+  "description": "Core web app design, frontend delivery, and sprint planning.",
+  "themeId": "product",
+  "memberIds": ["m-ts", "m-rs"],
+  "createdAt": "2026-11-02T10:00:00Z"
+}
+```
+Allowed `themeId` values: `product`, `ai`, `hackathon`, `research`, `placement`, `personal`.
+
+| Method | Path | Body / Query | Response |
+| --- | --- | --- | --- |
+| `GET` | `/workspaces` | — | `Workspace[]` |
+| `POST` | `/workspaces` | `{ name, description?, themeId?, memberIds? }` | `201 Workspace` |
+| `PATCH` | `/workspaces/{workspaceId}` | Partial `{ name, description, themeId, memberIds }` | `200 Workspace` |
+| `DELETE` | `/workspaces/{workspaceId}` | Cascades to workspace projects & tasks | `204 No Content` |
+
+---
+
+## Projects
+
+**Resource shape:**
+```json
+{
+  "id": "proj-orbitflow",
+  "workspaceId": "ws-product",
+  "name": "Orbit Flow",
+  "description": "Interactive workspace, task board, and real-time analytics frontend.",
+  "dueDate": "2026-12-22",
+  "symbol": "fa-solid fa-diagram-project",
+  "variant": "green",
+  "memberIds": ["m-ts", "m-nk"],
+  "createdAt": "2026-11-21T10:00:00Z"
+}
+```
+Allowed `variant` values: `green`, `yellow`.
+
+| Method | Path | Body / Query | Response |
+| --- | --- | --- | --- |
+| `GET` | `/projects` | Optional `?workspaceId=` | `Project[]` |
+| `POST` | `/projects` | `{ workspaceId, name, description?, dueDate?, symbol?, variant?, memberIds? }` | `201 Project` |
+| `PATCH` | `/projects/{projectId}` | Partial project fields | `200 Project` |
+| `DELETE` | `/projects/{projectId}` | Cascades to project tasks | `204 No Content` |
+
+---
+
+## Tasks & Comments
+
+**Resource shape:**
+```json
+{
+  "id": "task-10",
+  "projectId": "proj-orbitflow",
+  "title": "Interactive Kanban drag-and-drop",
+  "description": "Allow dragging task cards between columns with live counter updates.",
+  "status": "done",
+  "priority": "high",
+  "dueDate": "2026-12-01",
+  "assigneeId": "m-ts",
+  "createdAt": "2026-11-26T10:00:00Z",
+  "completedAt": "2026-12-02T10:00:00Z",
+  "comments": [
+    {
+      "id": "c-1",
+      "authorId": "m-ts",
+      "text": "Verified column counters.",
+      "createdAt": "2026-12-02T11:00:00Z"
+    }
+  ]
+}
+```
+Allowed `status`: `todo`, `in_progress`, `review`, `done`.  
+Allowed `priority`: `high`, `medium`, `low`.
+
+| Method | Path | Body / Query | Response |
+| --- | --- | --- | --- |
+| `GET` | `/tasks` | Optional `?projectId=&status=&priority=&q=` | `Task[]` |
+| `POST` | `/tasks` | `{ projectId, title, description?, status?, priority?, dueDate?, assigneeId? }` | `201 Task` |
+| `PATCH` | `/tasks/{taskId}` | Partial `{ title, description, status, priority, dueDate, assigneeId, projectId }` | `200 Task` |
+| `DELETE` | `/tasks/{taskId}` | — | `204 No Content` |
+| `POST` | `/tasks/{taskId}/comments` | `{ text }` | `201 Comment` |
+
+---
+
+## Members
+
+**Resource shape:** `{ id, name, initials, email, role, paletteIndex }` where `role` is `"Admin"` or `"Member"`.
+
+| Method | Path | Body / Query | Response |
+| --- | --- | --- | --- |
+| `GET` | `/members` | Optional `?role=&q=` | `Member[]` |
+| `POST` | `/members` | `{ name, email, role?, workspaceIds? }` | `201 Member` |
+| `PATCH` | `/members/{memberId}` | Partial `{ name, email, role }` | `200 Member` |
+| `DELETE` | `/members/{memberId}` | Reassigns tasks to workspace owner | `204 No Content` |
+
+---
+
+## Activity, Analytics & User Preferences
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/activities?projectId=&type=&q=` | Chronological activity feed (`create`, `update`, `status`, `complete`, `comment`, `member`) |
+| `GET` | `/analytics/summary?period=month&projectId=` | Aggregated counts (`total`, `completed`, `inProgress`, `todo`, `pending`, `overdue`, `completionRate`) and trend series (`week`, `month`, `year`) |
+| `GET` | `/notifications` | Current user's notifications (`id`, `title`, `time`, `read`, `targetTab`, `projectId`) |
+| `PATCH` | `/notifications/{notificationId}/read` | Mark single notification as read |
+| `POST` | `/notifications/read-all` | Mark all notifications as read |
+| `GET` | `/settings` | Fetch profile & UI preferences (`userName`, `userEmail`, `userRole`, `defaultView`, `showToasts`, `compactCards`) |
+| `PATCH` | `/settings` | Update profile & UI preferences |

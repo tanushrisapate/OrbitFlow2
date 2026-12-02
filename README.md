@@ -2,7 +2,7 @@
 
 **Plan. Track. Collaborate.** Orbit Flow is a web app for managing workspaces, projects, tasks and team progress in one place.
 
-> **Status: early development.** The frontend project is set up and the landing page is started. The backend, database and the app screens are planned but not built yet. Features are listed as available only once they are coded and tested.
+> **Status: interactive frontend built (client-side persistence).** The React landing page and all core app screens are implemented and persist state in browser `localStorage`. The FastAPI backend, PostgreSQL database, and authentication are planned next (see [docs/api-contract.md](docs/api-contract.md)).
 
 ---
 
@@ -23,24 +23,35 @@
 
 ## Features
 
-Planned:
+**Available in the frontend (persisted locally in `localStorage`):**
 
-- **Workspaces:** organise your teams.
-- **Projects:** plan and track work inside a workspace.
-- **Tasks:** assign to team members, set priority and deadline, update status.
-- **Comments and activity:** discuss tasks and keep a record of changes.
-- **Analytics:** completed, pending and overdue tasks, plus a weekly completion trend.
+- **Landing page:** hero overview, interactive workspace/task preview, feature highlights, and quick navigation into the app.
+- **Workspaces:** create, edit, delete, search, switch between grid/list views, and filter projects by workspace.
+- **Projects:** create, edit, delete, filter by workspace/status, sort, and jump directly to project tasks.
+- **Tasks & Kanban board:** drag-and-drop Kanban board (`To Do`, `In Progress`, `Review`, `Done`) plus list view, search, priority/project filters, task detail modal, and comments.
+- **Members:** team directory with role filtering, member invite/edit/removal, and project/task counts.
+- **Activity & notifications:** live activity timeline across workspaces, projects, tasks, comments, and members, plus top-bar notification popover.
+- **Analytics & dashboard:** task completion stats, overdue tracking, status donut breakdown, and interactive trend charts.
+- **Settings:** profile preferences, default task view (`kanban` / `list`), toast/compact card toggles, and demo data reset.
+
+**Planned (backend & auth):**
+
+- **Persistent REST API & database:** sync workspaces, projects, tasks, comments, activity, and analytics with FastAPI and PostgreSQL.
+- **Authentication & authorization:** user sign-up/login and role-based workspace access.
 
 ## Current status
 
-| Area | State |
-| --- | --- |
-| Frontend project (React and Vite) | Set up |
-| Landing page (navbar, hero, feature section) | In progress |
-| Dashboard, workspace, project and task screens | Not started |
-| Backend API (FastAPI) | Not started |
-| Database (PostgreSQL) | Not started |
-| Authentication | Not started |
+| Area | State | Notes |
+| --- | --- | --- |
+| Frontend project (React 19 and Vite 8) | Done | Configured with Oxlint and `OrbitContext` state management |
+| Landing page (navbar, hero, live preview, features) | Done | Implemented in `frontend/src/components/LandingPage.jsx` |
+| App shell & navigation (Sidebar, TopBar, Modal, Toasts) | Done | Notifications popover, profile menu, and toast alerts |
+| Dashboard, Workspaces, Projects & Tasks (Kanban/List) | Done (client-side) | Full CRUD, drag-and-drop, comments, and `localStorage` persistence |
+| Analytics, Activity, Members & Settings screens | Done (client-side) | Charts, filterable activity log, member management, demo reset |
+| API contract & environment template | Drafted | `.env.example` and `docs/api-contract.md` |
+| Backend API (FastAPI) | Not started | Planned under `backend/` |
+| Database (PostgreSQL) | Not started | Planned with SQLAlchemy and Alembic |
+| Authentication | Not started | Planned JWT / session auth |
 
 ## Tech stack
 
@@ -49,9 +60,10 @@ Planned:
 | Layer | Technology |
 | --- | --- |
 | UI library | React 19 |
-| Build tool and dev server | Vite |
+| Build tool and dev server | Vite 8 |
 | Linting | Oxlint |
-| Landing page | HTML and CSS |
+| Styling & icons | Custom CSS (`orbitflow.css`), Poppins font, Font Awesome 6 |
+| Client persistence | Browser `localStorage` (`orbitflow_state_v1`) |
 
 **Planned**
 
@@ -66,19 +78,27 @@ Planned:
 
 ```
 OrbitFlow2/
+├── .env.example                   # example frontend and planned backend env vars
+├── README.md
+├── docs/
+│   └── api-contract.md            # draft REST API contract for the planned backend
 └── frontend/
-    ├── index1.html            # early plain-HTML draft of the home page
-    ├── package.json           # dependencies and scripts
+    ├── index.html                 # SPA HTML entry (loads Poppins & Font Awesome)
+    ├── package.json               # dependencies and scripts
     ├── vite.config.js
+    ├── .oxlintrc.json
     └── src/
-        ├── main.jsx           # React entry point
-        ├── App.jsx            # root component (still the Vite starter)
-        ├── index.css
-        ├── App.css
-        ├── css/
-        │   └── style.css      # styles for the landing page
-        └── pages/
-            └── index.html     # landing page: navbar, hero, feature section
+        ├── main.jsx               # React entry point (imports styles/orbitflow.css)
+        ├── App.jsx                # root shell switching landing page and app views
+        ├── components/            # LandingPage, Sidebar, TopBar, Modal, ToastContainer
+        ├── context/               # OrbitContext, OrbitContextInstance, useOrbit
+        ├── data/
+        │   └── initialData.js     # seed data, themes, statuses, date/format helpers
+        ├── styles/
+        │   └── orbitflow.css      # active stylesheet for landing page and app shell
+        ├── css/                   # legacy per-page stylesheets (not imported by Vite)
+        └── views/                 # Dashboard, Workspaces, Projects, Tasks, Analytics,
+                                   # Activity, Members, Settings views
 ```
 
 A `backend/` folder will be added when the API work starts.
@@ -134,12 +154,13 @@ The frontend sends JSON requests to the API. FastAPI validates them with Pydanti
 ## Roadmap
 
 - [x] Create the frontend project with React and Vite
-- [ ] Finish the landing page
+- [x] Finish the landing page and interactive preview
+- [x] Build workspace, project, task, member, activity, analytics, and settings screens (client-side state)
+- [x] Draft environment template (`.env.example`) and API contract (`docs/api-contract.md`)
 - [ ] Backend setup, models and migrations
 - [ ] CRUD API for workspaces, projects and tasks
-- [ ] Workspace, project and task screens
-- [ ] Comments and activity
-- [ ] Analytics endpoints and dashboard
+- [ ] Comments and activity endpoints
+- [ ] Analytics endpoints and server-backed dashboard
 - [ ] Authentication
 
 ## Author
