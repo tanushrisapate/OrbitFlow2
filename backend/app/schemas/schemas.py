@@ -1,0 +1,300 @@
+import re
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic.alias_generators import to_camel
+
+ThemeId = Literal["product", "ai", "hackathon", "research", "placement", "personal"]
+ProjectVariant = Literal["green", "yellow"]
+TaskStatus = Literal["todo", "in_progress", "review", "done"]
+TaskPriority = Literal["high", "medium", "low"]
+MemberRole = Literal["Admin", "Member"]
+DefaultView = Literal["kanban", "list"]
+
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+class CamelModel(BaseModel):
+    model_config = ConfigDict(
+        from_attributes=True,
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+
+def _strip_required(value: str, field_label: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_label} cannot be blank.")
+    return cleaned
+
+
+def _validate_due_date(value: str | None) -> str | None:
+    if value is None or value == "":
+        return value
+    if not ISO_DATE_RE.match(value):
+        raise ValueError("dueDate must be in YYYY-MM-DD format.")
+    datetime.strptime(value, "%Y-%m-%d")
+    return value
+
+
+# --- Health ---
+class HealthResponse(CamelModel):
+    status: str = "ok"
+
+
+# --- Workspaces ---
+class WorkspaceBase(CamelModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    description: str = "Team collaboration workspace."
+    theme_id: ThemeId = "product"
+    member_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _strip_required(v, "Workspace name")
+
+
+class WorkspaceCreate(WorkspaceBase):
+    description: str = ""
+
+
+class WorkspaceUpdate(CamelModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    theme_id: ThemeId | None = None
+    member_ids: list[str] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Workspace name") if v is not None else None
+
+
+class WorkspaceOut(WorkspaceBase):
+    id: str
+    created_at: datetime
+
+
+# --- Projects ---
+class ProjectCreate(CamelModel):
+    workspace_id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1, max_length=160)
+    description: str = ""
+    due_date: str | None = None
+    symbol: str = "fa-solid fa-folder-open"
+    variant: ProjectVariant = "green"
+    member_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _strip_required(v, "Project name")
+
+    @field_validator("due_date")
+    @classmethod
+    def validate_due_date(cls, v: str | None) -> str | None:
+        return _validate_due_date(v)
+
+
+class ProjectUpdate(CamelModel):
+    workspace_id: str | None = Field(default=None, min_length=1)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    due_date: str | None = None
+    symbol: str | None = None
+    variant: ProjectVariant | None = None
+    member_ids: list[str] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Project name") if v is not None else None
+
+    @field_validator("due_date")
+    @classmethod
+    def validate_due_date(cls, v: str | None) -> str | None:
+        return _validate_due_date(v)
+
+
+class ProjectOut(CamelModel):
+    id: str
+    workspace_id: str
+    name: str
+    description: str
+    due_date: str
+    symbol: str
+    variant: ProjectVariant
+    member_ids: list[str]
+    created_at: datetime
+
+
+# --- Comments & Tasks ---
+class CommentCreate(CamelModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    author_id: str | None = None
+
+    @field_validator("text")
+    @classmethod
+    def validate_text(cls, v: str) -> str:
+        return _strip_required(v, "Comment text")
+
+
+class CommentOut(CamelModel):
+    id: str
+    author_id: str | None
+    text: str
+    created_at: datetime
+
+
+class TaskCreate(CamelModel):
+    project_id: str = Field(..., min_length=1)
+    title: str = Field(..., min_length=1, max_length=240)
+    description: str = ""
+    status: TaskStatus = "todo"
+    priority: TaskPriority = "medium"
+    due_date: str | None = None
+    assignee_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str) -> str:
+        return _strip_required(v, "Task title")
+
+    @field_validator("due_date")
+    @classmethod
+    def validate_due_date(cls, v: str | None) -> str | None:
+        return _validate_due_date(v)
+
+
+class TaskUpdate(CamelModel):
+    project_id: str | None = Field(default=None, min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    description: str | None = None
+    status: TaskStatus | None = None
+    priority: TaskPriority | None = None
+    due_date: str | None = None
+    assignee_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Task title") if v is not None else None
+
+    @field_validator("due_date")
+    @classmethod
+    def validate_due_date(cls, v: str | None) -> str | None:
+        return _validate_due_date(v)
+
+
+class TaskOut(CamelModel):
+    id: str
+    project_id: str
+    title: str
+    description: str
+    status: TaskStatus
+    priority: TaskPriority
+    due_date: str
+    assignee_id: str | None
+    created_at: datetime
+    completed_at: datetime | None
+    comments: list[CommentOut] = Field(default_factory=list)
+
+
+# --- Members ---
+class MemberCreate(CamelModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    role: MemberRole = "Member"
+    workspace_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        return _strip_required(v, "Member name")
+
+
+class MemberUpdate(CamelModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    email: EmailStr | None = None
+    role: MemberRole | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Member name") if v is not None else None
+
+
+class MemberOut(CamelModel):
+    id: str
+    name: str
+    initials: str
+    email: str
+    role: MemberRole
+    palette_index: int
+
+
+# --- Activities ---
+class ActivityOut(CamelModel):
+    id: str
+    type: str
+    actor_id: str | None
+    project_id: str | None
+    task_id: str | None
+    message: str
+    comment_text: str | None = None
+    detail: str | None = None
+    created_at: datetime
+
+
+# --- Analytics ---
+class TrendPoint(CamelModel):
+    label: str
+    value: int
+
+
+class AnalyticsSummaryOut(CamelModel):
+    total: int
+    completed: int
+    in_progress: int
+    todo: int
+    pending: int
+    overdue: int
+    completion_rate: int
+    trend: list[TrendPoint]
+
+
+# --- Notifications ---
+class NotificationOut(CamelModel):
+    id: str
+    title: str
+    time: str
+    read: bool
+    target_tab: str | None
+    project_id: str | None
+
+
+# --- Settings ---
+class SettingsOut(CamelModel):
+    user_name: str
+    user_email: str
+    user_role: str
+    default_view: DefaultView
+    show_toasts: bool
+    compact_cards: bool
+
+
+class SettingsUpdate(CamelModel):
+    user_name: str | None = Field(default=None, min_length=1, max_length=120)
+    user_email: EmailStr | None = None
+    user_role: str | None = Field(default=None, min_length=1, max_length=120)
+    default_view: DefaultView | None = None
+    show_toasts: bool | None = None
+    compact_cards: bool | None = None
+
+    @field_validator("user_name")
+    @classmethod
+    def validate_user_name(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Display name") if v is not None else None

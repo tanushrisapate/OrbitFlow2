@@ -1,0 +1,180 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Table, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+workspace_members = Table(
+    "workspace_members",
+    Base.metadata,
+    Column("workspace_id", String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
+    Column("member_id", String(64), ForeignKey("members.id", ondelete="CASCADE"), primary_key=True),
+)
+
+project_members = Table(
+    "project_members",
+    Base.metadata,
+    Column("project_id", String(64), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True),
+    Column("member_id", String(64), ForeignKey("members.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Member(Base):
+    __tablename__ = "members"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    initials: Mapped[str] = mapped_column(String(8), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="Member")
+    palette_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    workspaces: Mapped[list["Workspace"]] = relationship(
+        secondary=workspace_members,
+        back_populates="members",
+    )
+    projects: Mapped[list["Project"]] = relationship(
+        secondary=project_members,
+        back_populates="members",
+    )
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    theme_id: Mapped[str] = mapped_column(String(32), nullable=False, default="product")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    members: Mapped[list[Member]] = relationship(
+        secondary=workspace_members,
+        back_populates="workspaces",
+    )
+    projects: Mapped[list["Project"]] = relationship(
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @property
+    def member_ids(self) -> list[str]:
+        return [m.id for m in self.members]
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    due_date: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    symbol: Mapped[str] = mapped_column(String(80), nullable=False, default="fa-solid fa-folder-open")
+    variant: Mapped[str] = mapped_column(String(20), nullable=False, default="green")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    workspace: Mapped[Workspace] = relationship(back_populates="projects")
+    members: Mapped[list[Member]] = relationship(
+        secondary=project_members,
+        back_populates="projects",
+    )
+    tasks: Mapped[list["Task"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+    @property
+    def member_ids(self) -> list[str]:
+        return [m.id for m in self.members]
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="todo", index=True)
+    priority: Mapped[str] = mapped_column(String(20), nullable=False, default="medium", index=True)
+    due_date: Mapped[str] = mapped_column(String(10), nullable=False, default="")
+    assignee_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    project: Mapped[Project] = relationship(back_populates="tasks")
+    comments: Mapped[list["Comment"]] = relationship(
+        back_populates="task",
+        order_by="Comment.created_at.asc()",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class Comment(Base):
+    __tablename__ = "comments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    task_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    task: Mapped[Task] = relationship(back_populates="comments")
+
+
+class Activity(Base):
+    __tablename__ = "activities"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    actor_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    message: Mapped[str] = mapped_column(String(255), nullable=False)
+    comment_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    time: Mapped[str] = mapped_column(String(64), nullable=False, default="Just now")
+    read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    target_tab: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+
+class UserSettings(Base):
+    __tablename__ = "user_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    user_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    user_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    user_role: Mapped[str] = mapped_column(String(120), nullable=False)
+    default_view: Mapped[str] = mapped_column(String(20), nullable=False, default="kanban")
+    show_toasts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    compact_cards: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

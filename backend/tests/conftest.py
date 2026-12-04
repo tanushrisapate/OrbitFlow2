@@ -1,0 +1,37 @@
+from collections.abc import Generator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.core.database import Base, build_engine, get_db
+from app.main import create_app
+from app.seed import seed_demo_data
+
+
+@pytest.fixture()
+def client(tmp_path) -> Generator[TestClient, None, None]:
+    db_file = tmp_path / "test_orbitflow.db"
+    test_engine = build_engine(f"sqlite:///{db_file.as_posix()}")
+    TestingSessionLocal = sessionmaker(
+        bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False
+    )
+
+    Base.metadata.create_all(bind=test_engine)
+    with TestingSessionLocal() as db:
+        seed_demo_data(db)
+
+    app = create_app()
+
+    def override_get_db() -> Generator[Session, None, None]:
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as test_client:
+        yield test_client
+
+    test_engine.dispose()
