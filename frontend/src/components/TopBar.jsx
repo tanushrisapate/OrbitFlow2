@@ -30,7 +30,9 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
   const handleNotificationClick = (noti) => {
     markNotificationRead(noti.id)
     if (noti.projectId) {
-      setSelectedProjectFilter(noti.projectId)
+      const projectExists =
+        noti.projectId === 'all' || state.projects.some((p) => p.id === noti.projectId)
+      setSelectedProjectFilter(projectExists ? noti.projectId : 'all')
     }
     if (noti.targetTab) {
       setActiveTab(noti.targetTab)

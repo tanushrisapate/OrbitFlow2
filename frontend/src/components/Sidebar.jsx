@@ -44,6 +44,8 @@ export default function Sidebar() {
                 <button
                   type="button"
                   className="nav-item-btn"
+                  aria-label={item.label}
+                  title={item.label}
                   onClick={() => setActiveTab(item.id)}
                 >
                   <i className={item.icon}></i>
@@ -60,6 +62,8 @@ export default function Sidebar() {
         <button
           type="button"
           className={`settings-btn ${activeTab === 'settings' ? 'active' : ''}`}
+          aria-label="Settings"
+          title="Settings"
           onClick={() => setActiveTab('settings')}
         >
           <i className="fa-solid fa-gear"></i>

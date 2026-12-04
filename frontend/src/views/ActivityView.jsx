@@ -100,8 +100,27 @@ export default function ActivityView() {
       {filteredActivities.length === 0 ? (
         <div className="empty-box">
           <i className="fa-solid fa-clock-rotate-left"></i>
-          <h4>No activities match your filters</h4>
+          <h4>
+            {state.activities.length === 0
+              ? 'No activity yet'
+              : 'No activities match your filters'}
+          </h4>
           <p>Try clearing a filter or move a task on the Kanban board to generate activity.</p>
+          {(search.trim() !== '' || projectFilter !== 'all' || typeFilter !== 'all') && (
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setSearch('')
+                  setProjectFilter('all')
+                  setTypeFilter('all')
+                }}
+              >
+                Clear Filters
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <section className="activity-list">

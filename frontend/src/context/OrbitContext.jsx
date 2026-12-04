@@ -6,6 +6,7 @@ import {
   TASK_STATUSES,
   createInitialData,
   getInitials,
+  getOffsetIsoDate,
   isTaskOverdue,
 } from '../data/initialData'
 
@@ -106,10 +107,12 @@ export function OrbitProvider({ children }) {
   // --- Workspace actions ---
   const addWorkspace = useCallback(
     (payload) => {
+      const cleanName = payload.name?.trim()
+      if (!cleanName) return null
       const id = makeId('ws')
       const newWorkspace = {
         id,
-        name: payload.name.trim(),
+        name: cleanName,
         description: payload.description?.trim() || 'Team collaboration workspace.',
         themeId: payload.themeId || 'product',
         memberIds: payload.memberIds?.length ? payload.memberIds : [currentUserMember.id],
@@ -135,9 +138,15 @@ export function OrbitProvider({ children }) {
 
   const updateWorkspace = useCallback(
     (id, updates) => {
+      if (updates.name !== undefined && !updates.name.trim()) return
+      const cleanUpdates = {
+        ...updates,
+        ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+        ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
+      }
       setState((prev) => ({
         ...prev,
-        workspaces: prev.workspaces.map((ws) => (ws.id === id ? { ...ws, ...updates } : ws)),
+        workspaces: prev.workspaces.map((ws) => (ws.id === id ? { ...ws, ...cleanUpdates } : ws)),
       }))
       pushToast('Workspace updated')
     },
@@ -146,6 +155,10 @@ export function OrbitProvider({ children }) {
 
   const deleteWorkspace = useCallback(
     (id) => {
+      const removedFromSelectedProject =
+        selectedProjectFilter !== 'all' &&
+        state.projects.some((p) => p.id === selectedProjectFilter && p.workspaceId === id)
+
       setState((prev) => {
         const target = prev.workspaces.find((w) => w.id === id)
         const removedProjectIds = new Set(
@@ -156,6 +169,9 @@ export function OrbitProvider({ children }) {
           workspaces: prev.workspaces.filter((w) => w.id !== id),
           projects: prev.projects.filter((p) => p.workspaceId !== id),
           tasks: prev.tasks.filter((t) => !removedProjectIds.has(t.projectId)),
+          notifications: prev.notifications.filter(
+            (n) => !n.projectId || n.projectId === 'all' || !removedProjectIds.has(n.projectId),
+          ),
           activities: target
             ? prependActivity(prev.activities, {
                 type: 'update',
@@ -171,21 +187,33 @@ export function OrbitProvider({ children }) {
       if (selectedWorkspaceFilter === id) {
         setSelectedWorkspaceFilter('all')
       }
+      if (removedFromSelectedProject) {
+        setSelectedProjectFilter('all')
+      }
       pushToast('Workspace deleted', 'info')
     },
-    [currentUserMember.id, pushToast, selectedWorkspaceFilter],
+    [
+      currentUserMember.id,
+      pushToast,
+      selectedProjectFilter,
+      selectedWorkspaceFilter,
+      state.projects,
+    ],
   )
 
   // --- Project actions ---
   const addProject = useCallback(
     (payload) => {
+      const cleanName = payload.name?.trim()
+      if (!cleanName) return null
       const id = makeId('proj')
+      const resolvedWorkspaceId = payload.workspaceId || state.workspaces[0]?.id || ''
       const newProject = {
         id,
-        workspaceId: payload.workspaceId || state.workspaces[0]?.id || '',
-        name: payload.name.trim(),
+        workspaceId: resolvedWorkspaceId,
+        name: cleanName,
         description: payload.description?.trim() || 'Project plan and milestones.',
-        dueDate: payload.dueDate || '2026-12-30',
+        dueDate: payload.dueDate === undefined ? getOffsetIsoDate(14) : payload.dueDate,
         symbol: payload.symbol || 'fa-solid fa-folder-open',
         variant: payload.variant || 'green',
         memberIds: payload.memberIds?.length ? payload.memberIds : [currentUserMember.id],
@@ -211,9 +239,15 @@ export function OrbitProvider({ children }) {
 
   const updateProject = useCallback(
     (id, updates) => {
+      if (updates.name !== undefined && !updates.name.trim()) return
+      const cleanUpdates = {
+        ...updates,
+        ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
+        ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
+      }
       setState((prev) => ({
         ...prev,
-        projects: prev.projects.map((p) => (p.id === id ? { ...p, ...updates } : p)),
+        projects: prev.projects.map((p) => (p.id === id ? { ...p, ...cleanUpdates } : p)),
       }))
       pushToast('Project updated')
     },
@@ -228,6 +262,9 @@ export function OrbitProvider({ children }) {
           ...prev,
           projects: prev.projects.filter((p) => p.id !== id),
           tasks: prev.tasks.filter((t) => t.projectId !== id),
+          notifications: prev.notifications.filter(
+            (n) => !n.projectId || n.projectId === 'all' || n.projectId !== id,
+          ),
           activities: target
             ? prependActivity(prev.activities, {
                 type: 'update',
@@ -251,16 +288,18 @@ export function OrbitProvider({ children }) {
   // --- Task actions ---
   const addTask = useCallback(
     (payload) => {
+      const cleanTitle = payload.title?.trim()
+      if (!cleanTitle) return null
       const id = makeId('task')
       const status = payload.status || 'todo'
       const newTask = {
         id,
         projectId: payload.projectId || state.projects[0]?.id || '',
-        title: payload.title.trim(),
+        title: cleanTitle,
         description: payload.description?.trim() || '',
         status,
         priority: payload.priority || 'medium',
-        dueDate: payload.dueDate || '2026-12-20',
+        dueDate: payload.dueDate === undefined ? getOffsetIsoDate(7) : payload.dueDate,
         assigneeId: payload.assigneeId || currentUserMember.id,
         createdAt: new Date().toISOString(),
         completedAt: status === 'done' ? new Date().toISOString() : null,
@@ -286,6 +325,8 @@ export function OrbitProvider({ children }) {
 
   const moveTask = useCallback(
     (taskId, newStatus) => {
+      const currentTask = state.tasks.find((t) => t.id === taskId)
+      if (!currentTask || currentTask.status === newStatus) return
       const statusMeta = TASK_STATUSES.find((s) => s.id === newStatus)
       setState((prev) => {
         const existing = prev.tasks.find((t) => t.id === taskId)
@@ -316,28 +357,54 @@ export function OrbitProvider({ children }) {
       })
       pushToast(`Moved to ${statusMeta?.label || newStatus}`)
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, state.tasks],
   )
 
   const updateTask = useCallback(
     (taskId, updates) => {
-      setState((prev) => ({
-        ...prev,
-        tasks: prev.tasks.map((t) => {
-          if (t.id !== taskId) return t
-          const nextStatus = updates.status ?? t.status
-          const completedAt =
-            nextStatus === 'done'
-              ? t.completedAt || new Date().toISOString()
-              : updates.status
-                ? null
-                : t.completedAt
-          return { ...t, ...updates, completedAt }
-        }),
-      }))
+      if (updates.title !== undefined && !updates.title.trim()) return
+      const cleanUpdates = {
+        ...updates,
+        ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
+        ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
+      }
+      setState((prev) => {
+        const existing = prev.tasks.find((t) => t.id === taskId)
+        if (!existing) return prev
+        const statusChanged =
+          cleanUpdates.status !== undefined && cleanUpdates.status !== existing.status
+        const nextStatus = cleanUpdates.status ?? existing.status
+        const statusMeta = TASK_STATUSES.find((s) => s.id === nextStatus)
+        const isComplete = nextStatus === 'done'
+        const completedAt =
+          nextStatus === 'done'
+            ? existing.completedAt || new Date().toISOString()
+            : cleanUpdates.status !== undefined
+              ? null
+              : existing.completedAt
+
+        return {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === taskId ? { ...t, ...cleanUpdates, completedAt } : t,
+          ),
+          activities: statusChanged
+            ? prependActivity(prev.activities, {
+                type: isComplete ? 'complete' : 'status',
+                actorId: currentUserMember.id,
+                projectId: cleanUpdates.projectId ?? existing.projectId,
+                taskId: existing.id,
+                message: isComplete
+                  ? 'completed a task'
+                  : `updated task status to ${statusMeta?.label || nextStatus}`,
+                detail: cleanUpdates.title ?? existing.title,
+              })
+            : prev.activities,
+        }
+      })
       pushToast('Task updated')
     },
-    [pushToast],
+    [currentUserMember.id, pushToast],
   )
 
   const deleteTask = useCallback(

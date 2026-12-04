@@ -2,22 +2,39 @@ import { useState } from 'react'
 import TopBar from '../components/TopBar'
 import { useOrbit } from '../context/useOrbit'
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
 export default function SettingsView() {
   const { state, updateSettings, resetDemoData } = useOrbit()
   const [userName, setUserName] = useState(state.settings.userName)
   const [userEmail, setUserEmail] = useState(state.settings.userEmail)
   const [userRole, setUserRole] = useState(state.settings.userRole)
+  const [errors, setErrors] = useState({})
 
   const handleReset = () => {
     resetDemoData()
     setUserName('Tanushri Sapate')
     setUserEmail('tanushri@orbitflow.com')
     setUserRole('Workspace Owner')
+    setErrors({})
   }
 
   const handleProfileSave = (e) => {
     e.preventDefault()
-    if (!userName.trim() || !userEmail.trim()) return
+    const nextErrors = {}
+    if (!userName.trim()) {
+      nextErrors.userName = 'Display name is required.'
+    }
+    if (!userEmail.trim()) {
+      nextErrors.userEmail = 'Email address is required.'
+    } else if (!EMAIL_RE.test(userEmail.trim())) {
+      nextErrors.userEmail = 'Please enter a valid email address.'
+    }
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors)
+      return
+    }
+    setErrors({})
     updateSettings({
       userName: userName.trim(),
       userEmail: userEmail.trim(),
@@ -35,27 +52,35 @@ export default function SettingsView() {
       <section className="settings-grid">
         <div className="panel">
           <h3>Profile Information</h3>
-          <form onSubmit={handleProfileSave}>
+          <form onSubmit={handleProfileSave} noValidate>
             <div className="form-group">
               <label htmlFor="set-name">Display Name</label>
               <input
                 id="set-name"
-                className="form-input"
+                className={`form-input ${errors.userName ? 'input-error' : ''}`}
                 type="text"
                 value={userName}
-                onChange={(e) => setUserName(e.target.value)}
+                onChange={(e) => {
+                  setUserName(e.target.value)
+                  if (errors.userName) setErrors((prev) => ({ ...prev, userName: '' }))
+                }}
               />
+              {errors.userName && <p className="form-error">{errors.userName}</p>}
             </div>
 
             <div className="form-group">
               <label htmlFor="set-email">Email Address</label>
               <input
                 id="set-email"
-                className="form-input"
+                className={`form-input ${errors.userEmail ? 'input-error' : ''}`}
                 type="email"
                 value={userEmail}
-                onChange={(e) => setUserEmail(e.target.value)}
+                onChange={(e) => {
+                  setUserEmail(e.target.value)
+                  if (errors.userEmail) setErrors((prev) => ({ ...prev, userEmail: '' }))
+                }}
               />
+              {errors.userEmail && <p className="form-error">{errors.userEmail}</p>}
             </div>
 
             <div className="form-group">

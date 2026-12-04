@@ -156,50 +156,62 @@ export default function LandingPage() {
             <div className="preview-body">
               {previewTab === 'tasks' && (
                 <div>
-                  {sampleTasks.map((task) => {
-                    const isDone = task.status === 'done'
-                    return (
-                      <div key={task.id} className="preview-list-item">
-                        <button
-                          type="button"
-                          className={`preview-check-btn ${isDone ? 'done' : ''}`}
-                          onClick={() => moveTask(task.id, isDone ? 'todo' : 'done')}
-                          title="Click to toggle completion"
-                        >
-                          <span className="preview-check-box">
-                            {isDone && <i className="fa-solid fa-check"></i>}
-                          </span>
-                          <span>{task.title}</span>
-                        </button>
-                        <span className={`priority ${task.priority}`}>{task.priority}</span>
-                      </div>
-                    )
-                  })}
+                  {sampleTasks.length === 0 ? (
+                    <p style={{ fontSize: '0.84rem', color: '#6b746d', padding: '18px 0' }}>
+                      No tasks yet. Open the workspace to create your first task.
+                    </p>
+                  ) : (
+                    sampleTasks.map((task) => {
+                      const isDone = task.status === 'done'
+                      return (
+                        <div key={task.id} className="preview-list-item">
+                          <button
+                            type="button"
+                            className={`preview-check-btn ${isDone ? 'done' : ''}`}
+                            onClick={() => moveTask(task.id, isDone ? 'todo' : 'done')}
+                            title="Click to toggle completion"
+                          >
+                            <span className="preview-check-box">
+                              {isDone && <i className="fa-solid fa-check"></i>}
+                            </span>
+                            <span>{task.title}</span>
+                          </button>
+                          <span className={`priority ${task.priority}`}>{task.priority}</span>
+                        </div>
+                      )
+                    })
+                  )}
                 </div>
               )}
 
               {previewTab === 'workspaces' && (
                 <div>
-                  {sampleWorkspaces.map((ws) => {
-                    const projectCount = state.projects.filter((p) => p.workspaceId === ws.id).length
-                    return (
-                      <div key={ws.id} className="preview-list-item">
-                        <div>
-                          <strong style={{ fontSize: '0.86rem' }}>{ws.name}</strong>
-                          <div style={{ fontSize: '0.74rem', color: '#6b746d' }}>
-                            {projectCount} projects • {ws.memberIds.length} members
+                  {sampleWorkspaces.length === 0 ? (
+                    <p style={{ fontSize: '0.84rem', color: '#6b746d', padding: '18px 0' }}>
+                      No workspaces yet. Open the app to create a workspace.
+                    </p>
+                  ) : (
+                    sampleWorkspaces.map((ws) => {
+                      const projectCount = state.projects.filter((p) => p.workspaceId === ws.id).length
+                      return (
+                        <div key={ws.id} className="preview-list-item">
+                          <div>
+                            <strong style={{ fontSize: '0.86rem' }}>{ws.name}</strong>
+                            <div style={{ fontSize: '0.74rem', color: '#6b746d' }}>
+                              {projectCount} projects • {ws.memberIds.length} members
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() => enterApp('workspaces')}
+                          >
+                            Open &rarr;
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          className="text-link-btn"
-                          onClick={() => enterApp('workspaces')}
-                        >
-                          Open &rarr;
-                        </button>
-                      </div>
-                    )
-                  })}
+                      )
+                    })
+                  )}
                 </div>
               )}
 

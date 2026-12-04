@@ -1,12 +1,18 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Modal from '../components/Modal'
 import TopBar from '../components/TopBar'
 import { useOrbit } from '../context/useOrbit'
-import { AVATAR_PALETTES, PROJECT_SYMBOLS, formatShortDate } from '../data/initialData'
+import {
+  AVATAR_PALETTES,
+  PROJECT_SYMBOLS,
+  formatShortDate,
+  getOffsetIsoDate,
+} from '../data/initialData'
 
 export default function ProjectsView() {
   const {
     state,
+    setActiveTab,
     selectedWorkspaceFilter,
     setSelectedWorkspaceFilter,
     openProjectTasks,
@@ -20,13 +26,33 @@ export default function ProjectsView() {
   const [sortBy, setSortBy] = useState('recent')
   const [openMenuId, setOpenMenuId] = useState(null)
   const [modalMode, setModalMode] = useState(null)
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(null)
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [workspaceId, setWorkspaceId] = useState(state.workspaces[0]?.id || '')
-  const [dueDate, setDueDate] = useState('2026-12-25')
+  const [dueDate, setDueDate] = useState(() => getOffsetIsoDate(14))
   const [symbolIdx, setSymbolIdx] = useState(0)
   const [memberIds, setMemberIds] = useState(['m-ts'])
+  const [formErrors, setFormErrors] = useState({})
+
+  useEffect(() => {
+    if (!openMenuId) return
+    const handleOutside = (e) => {
+      if (!e.target.closest?.('.project-card-actions')) {
+        setOpenMenuId(null)
+      }
+    }
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setOpenMenuId(null)
+    }
+    document.addEventListener('mousedown', handleOutside)
+    window.addEventListener('keydown', handleEsc)
+    return () => {
+      document.removeEventListener('mousedown', handleOutside)
+      window.removeEventListener('keydown', handleEsc)
+    }
+  }, [openMenuId])
 
   const workspaceMap = useMemo(
     () => Object.fromEntries(state.workspaces.map((w) => [w.id, w])),
@@ -53,6 +79,15 @@ export default function ProjectsView() {
       }
     })
   }, [state.projects, state.tasks])
+
+  const hasActiveFilters =
+    search.trim() !== '' || selectedWorkspaceFilter !== 'all' || statusFilter !== 'all'
+
+  const clearFilters = () => {
+    setSearch('')
+    setSelectedWorkspaceFilter('all')
+    setStatusFilter('all')
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -89,20 +124,22 @@ export default function ProjectsView() {
         ? selectedWorkspaceFilter
         : state.workspaces[0]?.id || '',
     )
-    setDueDate('2026-12-25')
+    setDueDate(getOffsetIsoDate(14))
     setSymbolIdx(0)
     setMemberIds(state.members.slice(0, 3).map((m) => m.id))
+    setFormErrors({})
     setModalMode({ type: 'create' })
   }
 
   const openEditModal = (project) => {
     setName(project.name)
     setDescription(project.description || '')
-    setWorkspaceId(project.workspaceId)
-    setDueDate(project.dueDate || '2026-12-25')
+    setWorkspaceId(project.workspaceId || state.workspaces[0]?.id || '')
+    setDueDate(project.dueDate || '')
     const foundIdx = PROJECT_SYMBOLS.findIndex((s) => s.symbol === project.symbol)
     setSymbolIdx(foundIdx >= 0 ? foundIdx : 0)
     setMemberIds(project.memberIds || [])
+    setFormErrors({})
     setModalMode({ type: 'edit', project })
     setOpenMenuId(null)
   }
@@ -115,7 +152,17 @@ export default function ProjectsView() {
 
   const handleSubmit = (e) => {
     e.preventDefault()
-    if (!name.trim()) return
+    const errors = {}
+    if (!name.trim()) {
+      errors.name = 'Project name is required.'
+    }
+    if (!workspaceId) {
+      errors.workspaceId = 'Please create or select a workspace first.'
+    }
+    if (Object.keys(errors).length > 0) {
+      setFormErrors(errors)
+      return
+    }
     const chosen = PROJECT_SYMBOLS[symbolIdx] || PROJECT_SYMBOLS[0]
     if (modalMode.type === 'create') {
       addProject({
@@ -142,7 +189,7 @@ export default function ProjectsView() {
   }
 
   return (
-    <div onClick={() => setOpenMenuId(null)}>
+    <div>
       <TopBar
         title="Projects"
         subtitle="Plan, track, and click any project to jump straight into its tasks."
@@ -206,11 +253,40 @@ export default function ProjectsView() {
       {filtered.length === 0 ? (
         <div className="empty-box">
           <i className="fa-regular fa-folder-open"></i>
-          <h4>No projects found</h4>
-          <p>Adjust your workspace/status filters or start a new project.</p>
-          <button type="button" className="btn-primary" onClick={openCreateModal}>
-            <i className="fa-solid fa-plus"></i> New Project
-          </button>
+          <h4>
+            {state.workspaces.length === 0
+              ? 'Create a workspace first'
+              : state.projects.length === 0
+                ? 'No projects yet'
+                : 'No projects found'}
+          </h4>
+          <p>
+            {state.workspaces.length === 0
+              ? 'Projects belong to a workspace. Create a workspace before adding projects.'
+              : state.projects.length === 0
+                ? 'Start your first project to organize tasks and track progress.'
+                : 'Adjust your workspace/status filters or start a new project.'}
+          </p>
+          <div className="empty-actions">
+            {hasActiveFilters && (
+              <button type="button" className="btn-secondary" onClick={clearFilters}>
+                Clear Filters
+              </button>
+            )}
+            {state.workspaces.length === 0 ? (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setActiveTab('workspaces')}
+              >
+                <i className="fa-solid fa-table-cells-large"></i> Go to Workspaces
+              </button>
+            ) : (
+              <button type="button" className="btn-primary" onClick={openCreateModal}>
+                <i className="fa-solid fa-plus"></i> New Project
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="project-list">
@@ -218,7 +294,10 @@ export default function ProjectsView() {
             const ws = workspaceMap[project.workspaceId]
             const members = (project.memberIds || []).map((id) => memberMap[id]).filter(Boolean)
             return (
-              <article key={project.id} className="project-card">
+              <article
+                key={project.id}
+                className={`project-card ${openMenuId === project.id ? 'menu-open' : ''}`}
+              >
                 <div
                   className={`project-symbol ${
                     project.variant === 'yellow' ? 'yellow-symbol' : 'green-symbol'
@@ -291,7 +370,10 @@ export default function ProjectsView() {
                       <button
                         type="button"
                         className="popover-item"
-                        onClick={() => openProjectTasks(project.id)}
+                        onClick={() => {
+                          setOpenMenuId(null)
+                          openProjectTasks(project.id)
+                        }}
                       >
                         <i className="fa-regular fa-square-check"></i>
                         <span>View Tasks</span>
@@ -309,7 +391,7 @@ export default function ProjectsView() {
                         className="popover-item danger"
                         onClick={() => {
                           setOpenMenuId(null)
-                          deleteProject(project.id)
+                          setConfirmDeleteProject(project)
                         }}
                       >
                         <i className="fa-regular fa-trash-can"></i>
@@ -329,18 +411,21 @@ export default function ProjectsView() {
           title={modalMode.type === 'create' ? 'Create New Project' : 'Edit Project'}
           onClose={() => setModalMode(null)}
         >
-          <form onSubmit={handleSubmit}>
+          <form onSubmit={handleSubmit} noValidate>
             <div className="form-group">
               <label htmlFor="proj-name">Project Name</label>
               <input
                 id="proj-name"
-                className="form-input"
+                className={`form-input ${formErrors.name ? 'input-error' : ''}`}
                 type="text"
-                required
                 placeholder="e.g., Customer Portal v2"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (formErrors.name) setFormErrors((prev) => ({ ...prev, name: '' }))
+                }}
               />
+              {formErrors.name && <p className="form-error">{formErrors.name}</p>}
             </div>
 
             <div className="form-group">
@@ -360,16 +445,27 @@ export default function ProjectsView() {
                 <label htmlFor="proj-ws">Workspace</label>
                 <select
                   id="proj-ws"
-                  className="form-select"
+                  className={`form-select ${formErrors.workspaceId ? 'input-error' : ''}`}
                   value={workspaceId}
-                  onChange={(e) => setWorkspaceId(e.target.value)}
+                  disabled={state.workspaces.length === 0}
+                  onChange={(e) => {
+                    setWorkspaceId(e.target.value)
+                    if (formErrors.workspaceId) {
+                      setFormErrors((prev) => ({ ...prev, workspaceId: '' }))
+                    }
+                  }}
                 >
-                  {state.workspaces.map((ws) => (
-                    <option key={ws.id} value={ws.id}>
-                      {ws.name}
-                    </option>
-                  ))}
+                  {state.workspaces.length === 0 ? (
+                    <option value="">No workspaces available</option>
+                  ) : (
+                    state.workspaces.map((ws) => (
+                      <option key={ws.id} value={ws.id}>
+                        {ws.name}
+                      </option>
+                    ))
+                  )}
                 </select>
+                {formErrors.workspaceId && <p className="form-error">{formErrors.workspaceId}</p>}
               </div>
               <div className="form-group">
                 <label htmlFor="proj-due">Target Due Date</label>
@@ -425,6 +521,46 @@ export default function ProjectsView() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {confirmDeleteProject && (
+        <Modal title="Delete Project" onClose={() => setConfirmDeleteProject(null)}>
+          <p className="confirm-text">
+            Are you sure you want to delete <strong>{confirmDeleteProject.name}</strong>?
+            {confirmDeleteProject.taskCount > 0 ? (
+              <>
+                {' '}
+                This will permanently remove{' '}
+                <strong>
+                  {confirmDeleteProject.taskCount}{' '}
+                  {confirmDeleteProject.taskCount === 1 ? 'task' : 'tasks'}
+                </strong>{' '}
+                belonging to this project.
+              </>
+            ) : (
+              ' This project currently has no tasks.'
+            )}
+          </p>
+          <div className="modal-footer">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setConfirmDeleteProject(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => {
+                deleteProject(confirmDeleteProject.id)
+                setConfirmDeleteProject(null)
+              }}
+            >
+              <i className="fa-regular fa-trash-can"></i> Delete Project
+            </button>
+          </div>
         </Modal>
       )}
     </div>

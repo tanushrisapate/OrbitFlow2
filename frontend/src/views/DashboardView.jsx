@@ -325,28 +325,43 @@ export default function DashboardView() {
             </button>
           </div>
 
-          {scopedProjects.slice(0, 5).map((project) => {
-            const pTasks = state.tasks.filter((t) => t.projectId === project.id)
-            const pDone = pTasks.filter((t) => t.status === 'done').length
-            const pct = pTasks.length > 0 ? Math.round((pDone / pTasks.length) * 100) : 0
-            return (
-              <div
-                key={project.id}
-                className="project-row"
-                onClick={() => openProjectTasks(project.id)}
-                title="Open project tasks"
+          {scopedProjects.length === 0 ? (
+            <div className="empty-box">
+              <i className="fa-regular fa-folder-open"></i>
+              <h4>No projects in this scope</h4>
+              <p>Create a project or switch the workspace filter above.</p>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setActiveTab('projects')}
               >
-                <div className="project-icon">
-                  <i className={project.symbol || 'fa-regular fa-folder'}></i>
+                <i className="fa-regular fa-folder"></i> Go to Projects
+              </button>
+            </div>
+          ) : (
+            scopedProjects.slice(0, 5).map((project) => {
+              const pTasks = state.tasks.filter((t) => t.projectId === project.id)
+              const pDone = pTasks.filter((t) => t.status === 'done').length
+              const pct = pTasks.length > 0 ? Math.round((pDone / pTasks.length) * 100) : 0
+              return (
+                <div
+                  key={project.id}
+                  className="project-row"
+                  onClick={() => openProjectTasks(project.id)}
+                  title="Open project tasks"
+                >
+                  <div className="project-icon">
+                    <i className={project.symbol || 'fa-regular fa-folder'}></i>
+                  </div>
+                  <span className="project-name">{project.name}</span>
+                  <div className="progress-track">
+                    <div className="progress-fill" style={{ width: `${pct}%` }}></div>
+                  </div>
+                  <strong>{pct}%</strong>
                 </div>
-                <span className="project-name">{project.name}</span>
-                <div className="progress-track">
-                  <div className="progress-fill" style={{ width: `${pct}%` }}></div>
-                </div>
-                <strong>{pct}%</strong>
-              </div>
-            )
-          })}
+              )
+            })
+          )}
         </div>
       </section>
     </div>

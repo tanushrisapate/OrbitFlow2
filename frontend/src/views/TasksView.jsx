@@ -8,12 +8,14 @@ import {
   TASK_STATUSES,
   formatRelativeTime,
   formatShortDate,
+  getOffsetIsoDate,
   isTaskOverdue,
 } from '../data/initialData'
 
 export default function TasksView() {
   const {
     state,
+    setActiveTab,
     selectedProjectFilter,
     setSelectedProjectFilter,
     addTask,
@@ -32,6 +34,7 @@ export default function TasksView() {
   const [showNewModal, setShowNewModal] = useState(false)
   const [detailTaskId, setDetailTaskId] = useState(null)
   const [commentText, setCommentText] = useState('')
+  const [commentError, setCommentError] = useState('')
 
   // New Task form state
   const [newTitle, setNewTitle] = useState('')
@@ -39,8 +42,19 @@ export default function TasksView() {
   const [newProjectId, setNewProjectId] = useState(state.projects[0]?.id || '')
   const [newStatus, setNewStatus] = useState('todo')
   const [newPriority, setNewPriority] = useState('medium')
-  const [newDueDate, setNewDueDate] = useState('2026-12-18')
+  const [newDueDate, setNewDueDate] = useState(() => getOffsetIsoDate(7))
   const [newAssigneeId, setNewAssigneeId] = useState(state.members[0]?.id || 'm-ts')
+  const [newErrors, setNewErrors] = useState({})
+
+  // Edit Task draft state
+  const [editTitle, setEditTitle] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editProjectId, setEditProjectId] = useState('')
+  const [editStatus, setEditStatus] = useState('todo')
+  const [editPriority, setEditPriority] = useState('medium')
+  const [editDueDate, setEditDueDate] = useState('')
+  const [editAssigneeId, setEditAssigneeId] = useState('m-ts')
+  const [editErrors, setEditErrors] = useState({})
 
   const memberMap = useMemo(
     () => Object.fromEntries(state.members.map((m) => [m.id, m])),
@@ -50,6 +64,15 @@ export default function TasksView() {
     () => Object.fromEntries(state.projects.map((p) => [p.id, p])),
     [state.projects],
   )
+
+  const hasActiveFilters =
+    search.trim() !== '' || selectedProjectFilter !== 'all' || priorityFilter !== 'all'
+
+  const clearFilters = () => {
+    setSearch('')
+    setSelectedProjectFilter('all')
+    setPriorityFilter('all')
+  }
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -78,14 +101,46 @@ export default function TasksView() {
     )
     setNewStatus(status)
     setNewPriority('medium')
-    setNewDueDate('2026-12-18')
+    setNewDueDate(getOffsetIsoDate(7))
     setNewAssigneeId(state.members[0]?.id || 'm-ts')
+    setNewErrors({})
     setShowNewModal(true)
+  }
+
+  const openTaskDetail = (task) => {
+    setEditTitle(task.title)
+    setEditDescription(task.description || '')
+    setEditProjectId(task.projectId || state.projects[0]?.id || '')
+    setEditStatus(task.status)
+    setEditPriority(task.priority)
+    setEditDueDate(task.dueDate || '')
+    setEditAssigneeId(task.assigneeId || state.members[0]?.id || 'm-ts')
+    setEditErrors({})
+    setCommentText('')
+    setCommentError('')
+    setDetailTaskId(task.id)
+  }
+
+  const closeTaskDetail = () => {
+    setDetailTaskId(null)
+    setCommentText('')
+    setCommentError('')
+    setEditErrors({})
   }
 
   const handleCreateTask = (e) => {
     e.preventDefault()
-    if (!newTitle.trim()) return
+    const errors = {}
+    if (!newTitle.trim()) {
+      errors.title = 'Task title is required.'
+    }
+    if (!newProjectId) {
+      errors.projectId = 'Please create or select a project first.'
+    }
+    if (Object.keys(errors).length > 0) {
+      setNewErrors(errors)
+      return
+    }
     addTask({
       title: newTitle,
       description: newDescription,
@@ -98,9 +153,37 @@ export default function TasksView() {
     setShowNewModal(false)
   }
 
-  const handleDropOnColumn = (statusId) => {
-    if (draggedTaskId) {
-      moveTask(draggedTaskId, statusId)
+  const handleSaveEdit = (e) => {
+    e.preventDefault()
+    if (!detailTask) return
+    const errors = {}
+    if (!editTitle.trim()) {
+      errors.title = 'Task title is required.'
+    }
+    if (!editProjectId && state.projects.length > 0) {
+      errors.projectId = 'Please select a project.'
+    }
+    if (Object.keys(errors).length > 0) {
+      setEditErrors(errors)
+      return
+    }
+    updateTask(detailTask.id, {
+      title: editTitle.trim(),
+      description: editDescription.trim(),
+      projectId: editProjectId,
+      status: editStatus,
+      priority: editPriority,
+      assigneeId: editAssigneeId,
+      dueDate: editDueDate,
+    })
+    closeTaskDetail()
+  }
+
+  const handleDropOnColumn = (e, statusId) => {
+    e.preventDefault()
+    const taskId = draggedTaskId || e.dataTransfer?.getData('text/plain')
+    if (taskId) {
+      moveTask(taskId, statusId)
     }
     setDraggedTaskId(null)
     setDragOverCol(null)
@@ -116,10 +199,55 @@ export default function TasksView() {
 
   const handleCommentSubmit = (e) => {
     e.preventDefault()
-    if (!detailTask || !commentText.trim()) return
+    if (!detailTask) return
+    if (!commentText.trim()) {
+      setCommentError('Please write a comment before posting.')
+      return
+    }
     addTaskComment(detailTask.id, commentText)
     setCommentText('')
+    setCommentError('')
   }
+
+  const renderEmptyState = () => (
+    <div className="empty-box">
+      <i className="fa-regular fa-square-check"></i>
+      <h4>
+        {state.projects.length === 0
+          ? 'Create a project first'
+          : state.tasks.length === 0
+            ? 'No tasks yet'
+            : 'No tasks match your filters'}
+      </h4>
+      <p>
+        {state.projects.length === 0
+          ? 'Tasks belong to a project. Create a project before adding tasks.'
+          : state.tasks.length === 0
+            ? 'Add your first task to start tracking progress on the board.'
+            : 'Try clearing your search or project/priority filters, or create a new task.'}
+      </p>
+      <div className="empty-actions">
+        {hasActiveFilters && (
+          <button type="button" className="btn-secondary" onClick={clearFilters}>
+            Clear Filters
+          </button>
+        )}
+        {state.projects.length === 0 ? (
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => setActiveTab('projects')}
+          >
+            <i className="fa-regular fa-folder"></i> Go to Projects
+          </button>
+        ) : (
+          <button type="button" className="btn-primary" onClick={() => openNewTask('todo')}>
+            <i className="fa-solid fa-plus"></i> New Task
+          </button>
+        )}
+      </div>
+    </div>
+  )
 
   return (
     <div>
@@ -138,7 +266,7 @@ export default function TasksView() {
         <div className="search-box">
           <i className="fa-solid fa-magnifying-glass"></i>
           <input
-            type="text"
+            type="search"
             placeholder="Search tasks..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -193,7 +321,9 @@ export default function TasksView() {
         </div>
       </section>
 
-      {viewMode === 'kanban' ? (
+      {filteredTasks.length === 0 ? (
+        renderEmptyState()
+      ) : viewMode === 'kanban' ? (
         <section className="kanban-board">
           {TASK_STATUSES.map((col, colIdx) => {
             const colTasks = filteredTasks.filter((t) => t.status === col.id)
@@ -205,12 +335,15 @@ export default function TasksView() {
                 }`}
                 onDragOver={(e) => {
                   e.preventDefault()
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
                   if (dragOverCol !== col.id) setDragOverCol(col.id)
                 }}
-                onDragLeave={() => {
-                  if (dragOverCol === col.id) setDragOverCol(null)
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget) && dragOverCol === col.id) {
+                    setDragOverCol(null)
+                  }
                 }}
-                onDrop={() => handleDropOnColumn(col.id)}
+                onDrop={(e) => handleDropOnColumn(e, col.id)}
               >
                 <div className="column-heading">
                   <h2>
@@ -227,18 +360,7 @@ export default function TasksView() {
                 </div>
 
                 {colTasks.length === 0 ? (
-                  <div
-                    style={{
-                      padding: '24px 10px',
-                      textAlign: 'center',
-                      fontSize: '0.78rem',
-                      color: '#6b746d',
-                      border: '1px dashed rgba(0,0,0,0.12)',
-                      borderRadius: 10,
-                    }}
-                  >
-                    Drop a task here
-                  </div>
+                  <div className="column-empty-drop">Drop a task here</div>
                 ) : (
                   colTasks.map((task) => {
                     const assignee = memberMap[task.assigneeId]
@@ -253,12 +375,18 @@ export default function TasksView() {
                         key={task.id}
                         draggable
                         className={`task-card ${draggedTaskId === task.id ? 'dragging' : ''}`}
-                        onDragStart={() => setDraggedTaskId(task.id)}
+                        onDragStart={(e) => {
+                          if (e.dataTransfer) {
+                            e.dataTransfer.setData('text/plain', task.id)
+                            e.dataTransfer.effectAllowed = 'move'
+                          }
+                          setDraggedTaskId(task.id)
+                        }}
                         onDragEnd={() => {
                           setDraggedTaskId(null)
                           setDragOverCol(null)
                         }}
-                        onClick={() => setDetailTaskId(task.id)}
+                        onClick={() => openTaskDetail(task)}
                       >
                         <div className="task-card-top">
                           <div>
@@ -337,63 +465,60 @@ export default function TasksView() {
             <span>Due date</span>
             <span>Assignee</span>
           </div>
-          {filteredTasks.length === 0 ? (
-            <div style={{ padding: 28, textAlign: 'center', color: '#6b746d', fontSize: '0.88rem' }}>
-              No tasks match your filters.
-            </div>
-          ) : (
-            filteredTasks.map((task) => {
-              const assignee = memberMap[task.assigneeId]
-              const project = projectMap[task.projectId]
-              return (
-                <div
-                  key={task.id}
-                  className="list-row"
-                  onClick={() => setDetailTaskId(task.id)}
-                >
-                  <span style={{ fontWeight: 500 }}>{task.title}</span>
-                  <span style={{ color: '#6b746d' }}>{project?.name || '—'}</span>
-                  <span onClick={(e) => e.stopPropagation()}>
-                    <select
-                      className="select-control"
-                      style={{ padding: '5px 8px', fontSize: '0.76rem' }}
-                      aria-label={`Change status for ${task.title}`}
-                      value={task.status}
-                      onChange={(e) => moveTask(task.id, e.target.value)}
-                    >
-                      {TASK_STATUSES.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </select>
-                  </span>
-                  <span className={`priority ${task.priority}`}>
-                    {task.priority.charAt(0).toUpperCase() + task.priority.slice(1)}
-                  </span>
-                  <span>{formatShortDate(task.dueDate)}</span>
-                  <span>{assignee?.initials || 'UN'}</span>
-                </div>
-              )
-            })
-          )}
+          {filteredTasks.map((task) => {
+            const assignee = memberMap[task.assigneeId]
+            const project = projectMap[task.projectId]
+            return (
+              <div
+                key={task.id}
+                className="list-row"
+                onClick={() => openTaskDetail(task)}
+              >
+                <span style={{ fontWeight: 500 }}>{task.title}</span>
+                <span style={{ color: '#6b746d' }}>{project?.name || '—'}</span>
+                <span onClick={(e) => e.stopPropagation()}>
+                  <select
+                    className="select-control"
+                    style={{ padding: '5px 8px', fontSize: '0.76rem' }}
+                    aria-label={`Change status for ${task.title}`}
+                    value={task.status}
+                    onChange={(e) => moveTask(task.id, e.target.value)}
+                  >
+                    {TASK_STATUSES.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </span>
+                <span className={`priority ${task.priority}`}>
+                  {task.priority.charAt(0).toUpperCase() + task.priority.slice(1)}
+                </span>
+                <span>{formatShortDate(task.dueDate)}</span>
+                <span>{assignee?.initials || 'UN'}</span>
+              </div>
+            )
+          })}
         </section>
       )}
 
       {showNewModal && (
         <Modal title="Create New Task" onClose={() => setShowNewModal(false)}>
-          <form onSubmit={handleCreateTask}>
+          <form onSubmit={handleCreateTask} noValidate>
             <div className="form-group">
               <label htmlFor="task-title">Task Title</label>
               <input
                 id="task-title"
-                className="form-input"
+                className={`form-input ${newErrors.title ? 'input-error' : ''}`}
                 type="text"
-                required
                 placeholder="e.g., Implement dark mode toggle"
                 value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
+                onChange={(e) => {
+                  setNewTitle(e.target.value)
+                  if (newErrors.title) setNewErrors((prev) => ({ ...prev, title: '' }))
+                }}
               />
+              {newErrors.title && <p className="form-error">{newErrors.title}</p>}
             </div>
 
             <div className="form-group">
@@ -413,16 +538,27 @@ export default function TasksView() {
                 <label htmlFor="task-project">Project</label>
                 <select
                   id="task-project"
-                  className="form-select"
+                  className={`form-select ${newErrors.projectId ? 'input-error' : ''}`}
                   value={newProjectId}
-                  onChange={(e) => setNewProjectId(e.target.value)}
+                  disabled={state.projects.length === 0}
+                  onChange={(e) => {
+                    setNewProjectId(e.target.value)
+                    if (newErrors.projectId) {
+                      setNewErrors((prev) => ({ ...prev, projectId: '' }))
+                    }
+                  }}
                 >
-                  {state.projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
+                  {state.projects.length === 0 ? (
+                    <option value="">No projects available</option>
+                  ) : (
+                    state.projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))
+                  )}
                 </select>
+                {newErrors.projectId && <p className="form-error">{newErrors.projectId}</p>}
               </div>
               <div className="form-group">
                 <label htmlFor="task-status">Status</label>
@@ -502,78 +638,110 @@ export default function TasksView() {
       )}
 
       {detailTask && (
-        <Modal
-          title="Task Details"
-          wide
-          onClose={() => {
-            setDetailTaskId(null)
-            setCommentText('')
-          }}
-        >
-          <div className="form-group">
-            <label htmlFor="edit-task-title">Title</label>
-            <input
-              id="edit-task-title"
-              className="form-input"
-              type="text"
-              value={detailTask.title}
-              onChange={(e) => updateTask(detailTask.id, { title: e.target.value })}
-            />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="edit-task-desc">Description</label>
-            <textarea
-              id="edit-task-desc"
-              className="form-textarea"
-              rows={3}
-              value={detailTask.description || ''}
-              placeholder="Add notes..."
-              onChange={(e) => updateTask(detailTask.id, { description: e.target.value })}
-            />
-          </div>
-
-          <div className="form-row-2">
+        <Modal title="Task Details" wide onClose={closeTaskDetail}>
+          <form id="task-edit-form" onSubmit={handleSaveEdit} noValidate>
             <div className="form-group">
-              <label htmlFor="edit-task-status">Status</label>
-              <select
-                id="edit-task-status"
-                className="form-select"
-                value={detailTask.status}
-                onChange={(e) => moveTask(detailTask.id, e.target.value)}
-              >
-                {TASK_STATUSES.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.label}
-                  </option>
-                ))}
-              </select>
+              <label htmlFor="edit-task-title">Title</label>
+              <input
+                id="edit-task-title"
+                className={`form-input ${editErrors.title ? 'input-error' : ''}`}
+                type="text"
+                value={editTitle}
+                onChange={(e) => {
+                  setEditTitle(e.target.value)
+                  if (editErrors.title) setEditErrors((prev) => ({ ...prev, title: '' }))
+                }}
+              />
+              {editErrors.title && <p className="form-error">{editErrors.title}</p>}
             </div>
-            <div className="form-group">
-              <label htmlFor="edit-task-priority">Priority</label>
-              <select
-                id="edit-task-priority"
-                className="form-select"
-                value={detailTask.priority}
-                onChange={(e) => updateTask(detailTask.id, { priority: e.target.value })}
-              >
-                {PRIORITIES.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
 
-          <div className="form-row-2">
+            <div className="form-group">
+              <label htmlFor="edit-task-desc">Description</label>
+              <textarea
+                id="edit-task-desc"
+                className="form-textarea"
+                rows={3}
+                value={editDescription}
+                placeholder="Add notes..."
+                onChange={(e) => setEditDescription(e.target.value)}
+              />
+            </div>
+
+            <div className="form-row-2">
+              <div className="form-group">
+                <label htmlFor="edit-task-project">Project</label>
+                <select
+                  id="edit-task-project"
+                  className={`form-select ${editErrors.projectId ? 'input-error' : ''}`}
+                  value={editProjectId}
+                  disabled={state.projects.length === 0}
+                  onChange={(e) => {
+                    setEditProjectId(e.target.value)
+                    if (editErrors.projectId) {
+                      setEditErrors((prev) => ({ ...prev, projectId: '' }))
+                    }
+                  }}
+                >
+                  {state.projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+                {editErrors.projectId && <p className="form-error">{editErrors.projectId}</p>}
+              </div>
+              <div className="form-group">
+                <label htmlFor="edit-task-status">Status</label>
+                <select
+                  id="edit-task-status"
+                  className="form-select"
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value)}
+                >
+                  {TASK_STATUSES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="form-row-2">
+              <div className="form-group">
+                <label htmlFor="edit-task-priority">Priority</label>
+                <select
+                  id="edit-task-priority"
+                  className="form-select"
+                  value={editPriority}
+                  onChange={(e) => setEditPriority(e.target.value)}
+                >
+                  {PRIORITIES.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label htmlFor="edit-task-due">Due Date</label>
+                <input
+                  id="edit-task-due"
+                  className="form-input"
+                  type="date"
+                  value={editDueDate}
+                  onChange={(e) => setEditDueDate(e.target.value)}
+                />
+              </div>
+            </div>
+
             <div className="form-group">
               <label htmlFor="edit-task-assignee">Assignee</label>
               <select
                 id="edit-task-assignee"
                 className="form-select"
-                value={detailTask.assigneeId}
-                onChange={(e) => updateTask(detailTask.id, { assigneeId: e.target.value })}
+                value={editAssigneeId}
+                onChange={(e) => setEditAssigneeId(e.target.value)}
               >
                 {state.members.map((m) => (
                   <option key={m.id} value={m.id}>
@@ -582,17 +750,7 @@ export default function TasksView() {
                 ))}
               </select>
             </div>
-            <div className="form-group">
-              <label htmlFor="edit-task-due">Due Date</label>
-              <input
-                id="edit-task-due"
-                className="form-input"
-                type="date"
-                value={detailTask.dueDate || ''}
-                onChange={(e) => updateTask(detailTask.id, { dueDate: e.target.value })}
-              />
-            </div>
-          </div>
+          </form>
 
           <div className="comments-section">
             <h4>Comments ({detailTask.comments?.length || 0})</h4>
@@ -603,55 +761,66 @@ export default function TasksView() {
             ) : (
               detailTask.comments.map((c) => {
                 const author = memberMap[c.authorId]
+                const pal = author
+                  ? AVATAR_PALETTES[author.paletteIndex % AVATAR_PALETTES.length]
+                  : AVATAR_PALETTES[0]
                 return (
                   <div key={c.id} className="comment-item">
-                    <span className="assignee" style={{ flexShrink: 0 }}>
-                      {author?.initials || 'TS'}
+                    <span
+                      className="assignee"
+                      style={{ flexShrink: 0, background: pal.bg, color: pal.color }}
+                    >
+                      {author?.initials || 'UN'}
                     </span>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem' }}>
+                    <div className="comment-body">
+                      <div className="comment-meta">
                         <strong>{author?.name || 'Team Member'}</strong>
-                        <span style={{ color: '#6b746d' }}>{formatRelativeTime(c.createdAt)}</span>
+                        <span>{formatRelativeTime(c.createdAt)}</span>
                       </div>
-                      <p style={{ fontSize: '0.82rem', marginTop: 3 }}>{c.text}</p>
+                      <p className="comment-text">{c.text}</p>
                     </div>
                   </div>
                 )
               })
             )}
 
-            <form className="comment-form" onSubmit={handleCommentSubmit}>
+            <form className="comment-form" onSubmit={handleCommentSubmit} noValidate>
               <input
-                className="form-input"
+                className={`form-input ${commentError ? 'input-error' : ''}`}
                 type="text"
                 placeholder="Write a comment..."
                 value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
+                onChange={(e) => {
+                  setCommentText(e.target.value)
+                  if (commentError) setCommentError('')
+                }}
               />
               <button type="submit" className="btn-primary">
                 Post
               </button>
             </form>
+            {commentError && <p className="form-error">{commentError}</p>}
           </div>
 
-          <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+          <div className="modal-footer modal-footer-split">
             <button
               type="button"
               className="btn-danger"
               onClick={() => {
                 deleteTask(detailTask.id)
-                setDetailTaskId(null)
+                closeTaskDetail()
               }}
             >
               <i className="fa-regular fa-trash-can"></i> Delete Task
             </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setDetailTaskId(null)}
-            >
-              Done
-            </button>
+            <div className="modal-footer-right">
+              <button type="button" className="btn-secondary" onClick={closeTaskDetail}>
+                Cancel
+              </button>
+              <button type="submit" form="task-edit-form" className="btn-primary">
+                Save Changes
+              </button>
+            </div>
           </div>
         </Modal>
       )}
