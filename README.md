@@ -1,172 +1,625 @@
 # Orbit Flow
 
-**Plan. Track. Collaborate.** Orbit Flow is a web app for managing workspaces, projects, tasks and team progress in one place.
+### Plan. Track. Collaborate.
 
-> **Status: interactive frontend built (client-side persistence).** The React landing page and all core app screens are implemented and persist state in browser `localStorage`. The FastAPI backend, PostgreSQL database, and authentication are planned next (see [docs/api-contract.md](docs/api-contract.md)).
+Orbit Flow is a full-stack workspace and project management application designed to help individuals and teams organize projects, manage tasks, collaborate with members, and monitor progress from a centralized dashboard.
 
----
-
-## Table of contents
-
-- [Features](#features)
-- [Current status](#current-status)
-- [Tech stack](#tech-stack)
-- [Project structure](#project-structure)
-- [Getting started](#getting-started)
-- [Available scripts](#available-scripts)
-- [Planned architecture](#planned-architecture)
-- [Data model](#data-model)
-- [Roadmap](#roadmap)
-- [Author](#author)
+It provides workspace-based organization, project tracking, a drag-and-drop Kanban board, team collaboration, role-based access control, and analytics through a modern React interface backed by a FastAPI REST API and PostgreSQL database.
 
 ---
+
+## Overview
+
+Managing multiple projects and team responsibilities across different tools can make it difficult to track progress and maintain visibility.
+
+Orbit Flow brings these workflows together in one place.
+
+Users can create workspaces, organize projects, assign tasks, collaborate through comments, monitor team activity, and track progress through analytics.
+
+The application follows a layered backend architecture with separate API, service, repository, and database responsibilities. It also implements authentication and workspace-level authorization to keep user data isolated.
 
 ## Features
 
-**Available in the frontend (persisted locally in `localStorage`):**
+### 1. Workspace Management
+- Create, edit, and delete workspaces.
+- Organize projects within individual workspaces.
+- Switch between accessible workspaces.
+- Manage workspace members.
+- Assign workspace-specific roles.
+- Restrict workspace access based on membership.
 
-- **Landing page:** hero overview, interactive workspace/task preview, feature highlights, and quick navigation into the app.
-- **Workspaces:** create, edit, delete, search, switch between grid/list views, and filter projects by workspace.
-- **Projects:** create, edit, delete, filter by workspace/status, sort, and jump directly to project tasks.
-- **Tasks & Kanban board:** drag-and-drop Kanban board (`To Do`, `In Progress`, `Review`, `Done`) plus list view, search, priority/project filters, task detail modal, and comments.
-- **Members:** team directory with role filtering, member invite/edit/removal, and project/task counts.
-- **Activity & notifications:** live activity timeline across workspaces, projects, tasks, comments, and members, plus top-bar notification popover.
-- **Analytics & dashboard:** task completion stats, overdue tracking, status donut breakdown, and interactive trend charts.
-- **Settings:** profile preferences, default task view (`kanban` / `list`), toast/compact card toggles, and demo data reset.
+### 2. Project Management
+- Create, update, and delete projects.
+- Associate projects with workspaces.
+- Track project status and progress.
+- Filter projects by workspace and status.
+- View projects based on the user's workspace permissions.
 
-**Planned (backend & auth):**
+### 3. Task Management
+- Create, edit, and delete tasks.
+- Organize tasks using a Kanban board.
+- Drag and drop tasks across workflow stages.
+- Switch between Kanban and list views.
+- Set task priority and deadlines.
+- Assign tasks to workspace members.
+- Filter and search tasks.
+- Add comments to tasks.
 
-- **Persistent REST API & database:** sync workspaces, projects, tasks, comments, activity, and analytics with FastAPI and PostgreSQL.
-- **Authentication & authorization:** user sign-up/login and role-based workspace access.
+**Kanban workflow:**
+- To Do
+- In Progress
+- Review
+- Done
 
-## Current status
+### 4. Authentication and Security
+- User registration and login.
+- Password hashing using Argon2id.
+- JWT-based access authentication.
+- Short-lived access tokens.
+- Refresh-token rotation.
+- Refresh-token revocation and replay detection.
+- Authenticated user profile endpoint.
+- Session restoration through an HttpOnly refresh-token cookie.
 
-| Area | State | Notes |
-| --- | --- | --- |
-| Frontend project (React 19 and Vite 8) | Done | Configured with Oxlint and `OrbitContext` state management |
-| Landing page (navbar, hero, live preview, features) | Done | Implemented in `frontend/src/components/LandingPage.jsx` |
-| App shell & navigation (Sidebar, TopBar, Modal, Toasts) | Done | Notifications popover, profile menu, and toast alerts |
-| Dashboard, Workspaces, Projects & Tasks (Kanban/List) | Done (client-side) | Full CRUD, drag-and-drop, comments, and `localStorage` persistence |
-| Analytics, Activity, Members & Settings screens | Done (client-side) | Charts, filterable activity log, member management, demo reset |
-| API contract & environment template | Drafted | `.env.example` and `docs/api-contract.md` |
-| Backend API (FastAPI) | Not started | Planned under `backend/` |
-| Database (PostgreSQL) | Not started | Planned with SQLAlchemy and Alembic |
-| Authentication | Not started | Planned JWT / session auth |
+### 5. Role-Based Access Control (RBAC)
 
-## Tech stack
+Orbit Flow uses workspace-level roles to control what members can do.
 
-**In the repository now**
+| Permission | Owner | Admin | Member |
+|---|:---:|:---:|:---:|
+| View workspace | Yes | Yes | Yes |
+| Edit workspace | Yes | Yes | No |
+| Delete workspace | Yes | No | No |
+| Manage workspace members | Yes | Yes | No |
+| Create projects | Yes | Yes | No |
+| Edit projects | Yes | Yes | No |
+| Delete projects | Yes | Yes | No |
+| View tasks | Yes | Yes | Yes |
+| Create and edit tasks | Yes | Yes | Yes |
+| Delete tasks | Yes | Yes | No |
+| Add comments | Yes | Yes | Yes |
+
+Permissions are enforced by the backend, not just by hiding frontend controls.
+
+### 6. Dashboard and Analytics
+- Overview of projects and tasks.
+- Task completion statistics.
+- Pending and overdue task tracking.
+- Task status distribution.
+- Project and workspace filtering.
+- Interactive progress charts.
+
+### 7. Team Collaboration
+- Workspace member directory.
+- Member invitations and role management.
+- Task assignment.
+- Task comments.
+- Activity tracking across application operations.
+- Notifications and profile settings.
+
+### 8. Activity and Settings
+- Track workspace and project activity.
+- View recent task and collaboration events.
+- Access notifications.
+- Configure user preferences.
+- Switch default task view.
+- Reset demo data.
+
+---
+
+## Tech Stack
 
 | Layer | Technology |
-| --- | --- |
-| UI library | React 19 |
-| Build tool and dev server | Vite 8 |
-| Linting | Oxlint |
-| Styling & icons | Custom CSS (`orbitflow.css`), Poppins font, Font Awesome 6 |
-| Client persistence | Browser `localStorage` (`orbitflow_state_v1`) |
-
-**Planned**
-
-| Layer | Technology |
-| --- | --- |
-| Backend | Python, FastAPI, Pydantic |
-| Database access | SQLAlchemy, Alembic migrations |
+|---|---|
+| Frontend | React 19 |
+| Build Tool | Vite 8 |
+| Language | JavaScript |
+| Styling | Custom CSS |
+| Icons | Font Awesome |
+| Backend | Python, FastAPI |
+| API Validation | Pydantic |
+| ORM | SQLAlchemy |
 | Database | PostgreSQL |
-| Testing | Pytest, Postman |
+| Database Migrations | Alembic |
+| Authentication | JWT |
+| Password Hashing | Argon2id |
+| Testing | Pytest |
+| Frontend Linting | Oxlint |
+| API Communication | REST API, JSON |
 
-## Project structure
+---
 
+## Architecture
+
+Orbit Flow follows a layered backend architecture that separates HTTP handling, business logic, data access, and database persistence.
+
+### System Architecture
+
+```mermaid
+flowchart TD
+    U[User / Browser]
+    F[React 19 + Vite Frontend]
+    API[FastAPI REST API]
+    AUTH[Authentication & Authorization]
+    S[Service Layer]
+    R[Repository Layer]
+    DB[(PostgreSQL Database)]
+
+    U --> F
+    F <-->|HTTP / JSON| API
+    API --> AUTH
+    AUTH --> S
+    S --> R
+    R --> DB
+    DB --> R
+    R --> S
+    S --> API
+    API --> F
 ```
+
+### Backend Request Flow
+
+```text
+API Router
+    |
+    v
+Dependencies
+(Authentication / Authorization)
+    |
+    v
+Service Layer
+(Business Logic)
+    |
+    v
+Repository Layer
+(Database Operations)
+    |
+    v
+SQLAlchemy ORM
+    |
+    v
+PostgreSQL
+```
+
+**Architecture principles:**
+- Separation of concerns.
+- Dependency injection.
+- Repository pattern.
+- Centralized exception handling.
+- Pydantic request and response validation.
+- Workspace-scoped authorization.
+- Database schema management through Alembic.
+
+---
+
+## Database Design
+
+PostgreSQL is used as the persistent data store.
+
+The application includes the following core entities:
+
+| Entity | Responsibility |
+|---|---|
+| User | Authentication identity and account information |
+| Member | Workspace and team participation profile |
+| Workspace | Top-level organization of work |
+| WorkspaceMember | Workspace membership and role association |
+| Project | Projects belonging to workspaces |
+| Task | Individual units of work |
+| Comment | Discussions associated with tasks |
+| Activity | Records of application activity |
+| Notification | User notifications |
+| Settings | User preferences |
+| RefreshToken | Hashed refresh-token records and revocation state |
+
+### Important Relationships
+
+- A workspace contains multiple projects.
+- A project contains multiple tasks.
+- A task can have multiple comments.
+- Users have separate authentication identities and member profiles.
+- Members can participate in multiple workspaces.
+- WorkspaceMember connects members to workspaces and stores their roles.
+- A workspace has an owner.
+- Refresh tokens are stored as hashes rather than raw token values.
+
+Database changes are managed through version-controlled Alembic migrations.
+
+---
+
+## Project Structure
+
+```text
 OrbitFlow2/
-├── .env.example                   # example frontend and planned backend env vars
-├── README.md
+│
+├── backend/
+│   ├── app/
+│   │   ├── api/
+│   │   │   └── v1/
+│   │   │       ├── auth.py
+│   │   │       ├── workspaces.py
+│   │   │       ├── projects.py
+│   │   │       ├── tasks.py
+│   │   │       ├── members.py
+│   │   │       ├── activities.py
+│   │   │       ├── analytics.py
+│   │   │       ├── notifications.py
+│   │   │       └── settings.py
+│   │   │
+│   │   ├── core/
+│   │   │   ├── dependencies.py
+│   │   │   └── ...
+│   │   │
+│   │   ├── models/
+│   │   ├── schemas/
+│   │   ├── repositories/
+│   │   ├── services/
+│   │   ├── ...
+│   │   └── main.py
+│   │
+│   ├── alembic/
+│   │   └── versions/
+│   ├── tests/
+│   ├── requirements.txt
+│   ├── alembic.ini
+│   └── .env.example
+│
+├── frontend/
+│   ├── src/
+│   │   ├── api/
+│   │   │   └── orbitApi.js
+│   │   ├── components/
+│   │   ├── context/
+│   │   │   └── OrbitContext.jsx
+│   │   ├── data/
+│   │   ├── styles/
+│   │   ├── views/
+│   │   ├── App.jsx
+│   │   └── main.jsx
+│   │
+│   ├── package.json
+│   ├── vite.config.js
+│   └── .env.example
+│
 ├── docs/
-│   └── api-contract.md            # draft REST API contract for the planned backend
-└── frontend/
-    ├── index.html                 # SPA HTML entry (loads Poppins & Font Awesome)
-    ├── package.json               # dependencies and scripts
-    ├── vite.config.js
-    ├── .oxlintrc.json
-    └── src/
-        ├── main.jsx               # React entry point (imports styles/orbitflow.css)
-        ├── App.jsx                # root shell switching landing page and app views
-        ├── components/            # LandingPage, Sidebar, TopBar, Modal, ToastContainer
-        ├── context/               # OrbitContext, OrbitContextInstance, useOrbit
-        ├── data/
-        │   └── initialData.js     # seed data, themes, statuses, date/format helpers
-        ├── styles/
-        │   └── orbitflow.css      # active stylesheet for landing page and app shell
-        ├── css/                   # legacy per-page stylesheets (not imported by Vite)
-        └── views/                 # Dashboard, Workspaces, Projects, Tasks, Analytics,
-                                   # Activity, Members, Settings views
+│   └── api-contract.md
+│
+├── .gitignore
+└── README.md
 ```
 
-A `backend/` folder will be added when the API work starts.
+*The tree above shows the major architectural areas; consult the repository for the exact current filenames and modules.*
 
-## Getting started
+---
+
+## Getting Started
+
+Follow these instructions to run Orbit Flow locally.
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (current LTS) and npm
-- Git
+Install the following:
 
-### Run the frontend
+- Git
+- Python 3.11 or a compatible version supported by the backend dependencies
+- Node.js and npm
+- PostgreSQL 17 or a compatible PostgreSQL version
+
+### 1. Clone the Repository
 
 ```bash
 git clone https://github.com/tanushrisapate/OrbitFlow2.git
+
+cd OrbitFlow2
+```
+
+### 2. Backend Setup
+
+Navigate to the backend directory:
+
+```bash
+cd backend
+```
+
+Create a Python virtual environment:
+
+**Windows PowerShell:**
+
+```powershell
+python -m venv .venv
+
+.\.venv\Scripts\Activate.ps1
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+### 3. Configure Environment Variables
+
+Create your local backend environment file using the provided example:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Configure the database connection and authentication settings.
+
+Example configuration:
+
+```env
+APP_ENV=development
+
+DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@localhost:5432/orbitflow
+
+SECRET_KEY=YOUR_SECURE_RANDOM_SECRET
+
+ACCESS_TOKEN_EXPIRE_MINUTES=15
+
+REFRESH_TOKEN_EXPIRE_DAYS=7
+
+CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+```
+
+Replace the example credentials and secret with your local values.
+
+**Never commit `.env` files or production secrets to GitHub.**
+
+Create the development database in PostgreSQL if it does not already exist:
+
+```sql
+CREATE DATABASE orbitflow;
+```
+
+### 4. Apply Database Migrations
+
+From the backend directory:
+
+```bash
+alembic upgrade head
+```
+
+This applies all available database migrations.
+
+### 5. Start the Backend
+
+From the backend directory:
+
+```bash
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+
+Backend API:
+
+```text
+http://localhost:8000
+```
+
+Interactive API documentation:
+
+```text
+http://localhost:8000/docs
+```
+
+Health check:
+
+```text
+http://localhost:8000/health
+```
+
+### 6. Frontend Setup
+
+Open a second terminal:
+
+```bash
 cd OrbitFlow2/frontend
+```
+
+Install dependencies:
+
+```bash
 npm install
+```
+
+Create the frontend environment file:
+
+```powershell
+Copy-Item .env.example .env.local
+```
+
+Configure:
+
+```env
+VITE_API_BASE_URL=http://localhost:8000/api/v1
+```
+
+Start the frontend:
+
+```bash
 npm run dev
 ```
 
-Vite prints a local address (usually `http://localhost:5173`). Open it in your browser.
+Open:
 
-## Available scripts
-
-Run these from the `frontend/` folder.
-
-| Command | What it does |
-| --- | --- |
-| `npm run dev` | Starts the development server with hot reload |
-| `npm run build` | Creates a production build |
-| `npm run preview` | Serves the production build locally |
-| `npm run lint` | Checks the code with Oxlint |
-
-## Planned architecture
-
-```
-Browser (React)  ──HTTP / JSON──▶  FastAPI  ──SQLAlchemy──▶  PostgreSQL
+```text
+http://localhost:5173
 ```
 
-The frontend sends JSON requests to the API. FastAPI validates them with Pydantic, saves data through SQLAlchemy, and returns JSON. Schema changes are tracked with Alembic migrations.
+---
 
-## Data model
+## Available Scripts
 
-| Entity | Purpose | Relationship |
-| --- | --- | --- |
-| Workspace | Top-level container for a team's work | Has many projects |
-| Project | A body of work inside a workspace | Belongs to one workspace; has many tasks |
-| Task | A unit of work with priority, deadline and status | Belongs to one project; assigned to one member; has many comments |
-| Member | A person in a workspace | Many-to-many with workspaces; can have many tasks |
-| Comment | A discussion note on a task | Belongs to one task and one member |
-| Activity | A record of a change or event | Linked to a project or task |
+### Frontend
 
-## Roadmap
+Run commands from the `frontend/` directory.
 
-- [x] Create the frontend project with React and Vite
-- [x] Finish the landing page and interactive preview
-- [x] Build workspace, project, task, member, activity, analytics, and settings screens (client-side state)
-- [x] Draft environment template (`.env.example`) and API contract (`docs/api-contract.md`)
-- [ ] Backend setup, models and migrations
-- [ ] CRUD API for workspaces, projects and tasks
-- [ ] Comments and activity endpoints
-- [ ] Analytics endpoints and server-backed dashboard
-- [ ] Authentication
+| Command | Description |
+|---|---|
+| `npm install` | Install dependencies |
+| `npm run dev` | Start the Vite development server |
+| `npm run build` | Generate the production build |
+| `npm run preview` | Preview the production build |
+| `npm run lint` | Run Oxlint |
+
+### Backend
+
+Run commands from the `backend/` directory.
+
+| Command | Description |
+|---|---|
+| `uvicorn app.main:app --reload` | Start FastAPI development server |
+| `pytest -v` | Run backend tests |
+| `alembic upgrade head` | Apply database migrations |
+| `alembic current` | Show current migration |
+| `alembic check` | Check for model and migration differences |
+| `alembic revision --autogenerate -m "description"` | Generate a migration |
+
+---
+
+## API Overview
+
+The REST API is versioned under:
+
+```text
+/api/v1
+```
+
+### Authentication
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/auth/register` | Register a new account |
+| POST | `/auth/login` | Authenticate a user |
+| POST | `/auth/refresh` | Refresh the access token |
+| POST | `/auth/logout` | Revoke the refresh session |
+| GET | `/auth/me` | Get the authenticated user |
+
+### Workspaces
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/workspaces` | List accessible workspaces |
+| POST | `/workspaces` | Create a workspace |
+| GET | `/workspaces/{workspaceId}` | Get workspace details |
+| PATCH | `/workspaces/{workspaceId}` | Update workspace |
+| DELETE | `/workspaces/{workspaceId}` | Delete workspace |
+| GET | `/workspaces/{workspaceId}/members` | List workspace members |
+| POST | `/workspaces/{workspaceId}/members` | Add a workspace member |
+| PATCH | `/workspaces/{workspaceId}/members/{memberId}` | Update a member's role |
+| DELETE | `/workspaces/{workspaceId}/members/{memberId}` | Remove a member |
+
+### Other API Modules
+
+| Module | Responsibility |
+|---|---|
+| `/projects` | Project management |
+| `/tasks` | Task management and comments |
+| `/members` | Member directory and management |
+| `/activities` | Activity tracking |
+| `/analytics` | Dashboard and project analytics |
+| `/notifications` | User notifications |
+| `/settings` | User settings and demo reset |
+
+For complete request schemas, response formats, and endpoint details, see [`docs/api-contract.md`](docs/api-contract.md).
+
+---
+
+## Testing
+
+Orbit Flow uses Pytest for backend testing.
+
+The backend test suite covers:
+
+- Authentication and registration.
+- Password hashing and validation.
+- JWT access-token validation.
+- Refresh-token rotation and replay detection.
+- Workspace membership and role permissions.
+- Project and task operations.
+- Comment operations.
+- Cross-workspace access isolation.
+- Repository and service behavior.
+- Database relationships and transaction behavior.
+
+### Latest Verification
+
+| Check | Result |
+|---|---|
+| Backend tests against PostgreSQL 17 | 29 passed |
+| Frontend lint | 0 warnings, 0 errors |
+| Frontend production build | Passed |
+| Browser smoke tests | Passed |
+| Session restoration | Passed |
+| User switching | Passed |
+| Workspace isolation | Passed |
+| Owner/Member permission checks | Passed |
+
+*These results describe the latest reported development verification. They are not a claim of a complete production security audit.*
+
+---
+
+## Security Considerations
+
+Security is enforced at the backend level.
+
+- Passwords are hashed using Argon2id.
+- Access tokens use JWT authentication.
+- Refresh tokens are stored as SHA-256 hashes.
+- Refresh-token rotation and replay detection are implemented.
+- Refresh sessions use HttpOnly cookies.
+- Workspace access is checked through centralized authorization logic.
+- Repository queries are scoped to accessible workspaces.
+- Owner/Admin/Member permissions are enforced by the API.
+- Environment secrets are kept outside version control.
+
+Before production deployment, configure HTTPS, secure cookie settings, production CORS origins, strong environment secrets, database backups, and appropriate request rate limiting.
+
+---
+
+## Development Roadmap
+
+| Phase | Description | Status |
+|---|---|---|
+| 1 | Backend architecture and repository pattern | Completed |
+| 2 | PostgreSQL integration and migrations | Completed |
+| 3 | Authentication and JWT sessions | Completed |
+| 4 | Authorization and workspace RBAC | Completed |
+| 5 | Frontend and backend integration | Completed |
+| 6 | Testing, QA, and security review | In progress |
+| 7 | Production deployment | Upcoming |
+| 8 | Final improvements and enhancements | Upcoming |
+
+---
+
+## Future Improvements
+
+Potential areas for further development:
+
+- Production deployment and managed database hosting.
+- Automated CI/CD pipeline.
+- Password reset and email verification.
+- Real-time collaboration and notifications.
+- File attachments for tasks and projects.
+- Advanced search and filtering.
+- Improved analytics and reporting.
+- Expanded automated end-to-end test coverage.
+
+---
 
 ## Author
 
-Tanushri Sapate
+**Tanushri Sapate**
+
+Computer Science Engineering Student
+
+GitHub: [@tanushrisapate](https://github.com/tanushrisapate)
+
+Project Repository: [OrbitFlow2](https://github.com/tanushrisapate/OrbitFlow2)
+
+---
 
 ## License
 
-To be decided.
+No open-source license has been selected yet.
