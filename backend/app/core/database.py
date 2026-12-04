@@ -12,10 +12,19 @@ class Base(DeclarativeBase):
 
 
 def build_engine(database_url: str) -> Engine:
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    eng = create_engine(database_url, connect_args=connect_args, future=True)
+    normalized_url = (
+        database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        if database_url.startswith("postgresql://")
+        else database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        if database_url.startswith("postgres://")
+        else database_url
+    )
+    is_sqlite = normalized_url.startswith("sqlite")
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    engine_kwargs = {"pool_pre_ping": True} if not is_sqlite else {}
+    eng = create_engine(normalized_url, connect_args=connect_args, future=True, **engine_kwargs)
 
-    if database_url.startswith("sqlite"):
+    if is_sqlite:
         @event.listens_for(eng, "connect")
         def _set_sqlite_pragma(dbapi_connection, _connection_record):
             cursor = dbapi_connection.cursor()
@@ -26,7 +35,7 @@ def build_engine(database_url: str) -> Engine:
 
 
 settings = get_settings()
-engine = build_engine(settings.database_url)
+engine = build_engine(settings.sqlalchemy_database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 

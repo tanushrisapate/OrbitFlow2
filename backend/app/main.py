@@ -11,22 +11,22 @@ from app.schemas import HealthResponse
 from app.seed import seed_demo_data
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
+def create_app(init_db_on_startup: bool = True) -> FastAPI:
     settings = get_settings()
-    Base.metadata.create_all(bind=engine)
-    if settings.auto_seed_demo:
-        with SessionLocal() as db:
-            seed_demo_data(db)
-    yield
 
+    @asynccontextmanager
+    async def app_lifespan(_app: FastAPI):
+        if init_db_on_startup:
+            Base.metadata.create_all(bind=engine)
+            if settings.auto_seed_demo:
+                with SessionLocal() as db:
+                    seed_demo_data(db)
+        yield
 
-def create_app() -> FastAPI:
-    settings = get_settings()
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
-        lifespan=lifespan,
+        lifespan=app_lifespan,
     )
 
     app.add_middleware(
