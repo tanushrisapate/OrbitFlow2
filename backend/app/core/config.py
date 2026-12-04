@@ -13,7 +13,10 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = (
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:4173,http://127.0.0.1:4173"
+    )
     database_url: str = f"sqlite:///{(BASE_DIR / 'orbitflow.db').as_posix()}"
     secret_key: str = "replace-with-a-long-random-secret"
     access_token_expire_minutes: int = 60

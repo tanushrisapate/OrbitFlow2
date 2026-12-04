@@ -10,7 +10,7 @@ from app.seed import seed_demo_data
 
 
 @pytest.fixture()
-def client(tmp_path) -> Generator[TestClient, None, None]:
+def db_session_factory(tmp_path) -> Generator[sessionmaker[Session], None, None]:
     db_file = tmp_path / "test_orbitflow.db"
     test_engine = build_engine(f"sqlite:///{db_file.as_posix()}")
     TestingSessionLocal = sessionmaker(
@@ -21,17 +21,24 @@ def client(tmp_path) -> Generator[TestClient, None, None]:
     with TestingSessionLocal() as db:
         seed_demo_data(db)
 
+    yield TestingSessionLocal
+    test_engine.dispose()
+
+
+@pytest.fixture()
+def client(db_session_factory) -> Generator[TestClient, None, None]:
     app = create_app()
 
     def override_get_db() -> Generator[Session, None, None]:
-        db = TestingSessionLocal()
+        db = db_session_factory()
         try:
             yield db
+        except Exception:
+            db.rollback()
+            raise
         finally:
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as test_client:
         yield test_client
-
-    test_engine.dispose()

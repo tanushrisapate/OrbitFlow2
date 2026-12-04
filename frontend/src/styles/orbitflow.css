@@ -2628,6 +2628,10 @@ button {
   background: #2f3b32;
 }
 
+.toast-item.error {
+  background: #b72d29;
+}
+
 .toast-item button {
   background: transparent;
   border: none;

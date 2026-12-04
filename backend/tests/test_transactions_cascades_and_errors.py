@@ -1,0 +1,135 @@
+from sqlalchemy import select
+
+from app.models import Comment, Notification, Task, Workspace
+from app.seed import seed_demo_data
+
+
+def test_relationship_fk_validation_errors(client):
+    # Unknown memberIds when creating or updating a workspace -> 404
+    ws_bad = client.post(
+        "/api/v1/workspaces",
+        json={"name": "Bad WS", "memberIds": ["m-ts", "m-does-not-exist"]},
+    )
+    assert ws_bad.status_code == 404
+    assert ws_bad.json() == {"detail": "One or more members not found."}
+
+    # Unknown memberIds when creating a project -> 404
+    proj_bad = client.post(
+        "/api/v1/projects",
+        json={
+            "workspaceId": "ws-product",
+            "name": "Bad Proj",
+            "memberIds": ["m-does-not-exist"],
+        },
+    )
+    assert proj_bad.status_code == 404
+    assert proj_bad.json() == {"detail": "One or more members not found."}
+
+    # Unknown workspaceIds when creating a member -> 404
+    mem_bad = client.post(
+        "/api/v1/members",
+        json={
+            "name": "Bad Member",
+            "email": "badmember@orbitflow.com",
+            "workspaceIds": ["ws-missing"],
+        },
+    )
+    assert mem_bad.status_code == 404
+    assert mem_bad.json() == {"detail": "One or more workspaces not found."}
+
+    # Unknown authorId when creating a comment -> 404
+    comment_bad = client.post(
+        "/api/v1/tasks/task-1/comments",
+        json={"text": "Who wrote this?", "authorId": "m-ghost"},
+    )
+    assert comment_bad.status_code == 404
+    assert comment_bad.json() == {"detail": "Author not found."}
+
+
+def test_cascade_deletes_comments_notifications_and_member_set_null(client, db_session_factory):
+    # Create workspace -> project -> task -> comment + project notification
+    ws = client.post("/api/v1/workspaces", json={"name": "Cascade Deep WS"}).json()
+    proj = client.post(
+        "/api/v1/projects", json={"workspaceId": ws["id"], "name": "Cascade Deep Proj"}
+    ).json()
+    task = client.post(
+        "/api/v1/tasks", json={"projectId": proj["id"], "title": "Cascade Deep Task"}
+    ).json()
+    comment = client.post(
+        f"/api/v1/tasks/{task['id']}/comments", json={"text": "Will cascade"}
+    ).json()
+
+    with db_session_factory() as db:
+        db.add(
+            Notification(
+                id="n-cascade-test",
+                title="Project alert",
+                time="Now",
+                read=False,
+                target_tab="tasks",
+                project_id=proj["id"],
+            )
+        )
+        db.commit()
+
+    # Delete workspace -> verifies DB-level cascade removed project, task, comment, and notification
+    assert client.delete(f"/api/v1/workspaces/{ws['id']}").status_code == 204
+    with db_session_factory() as db:
+        assert db.get(Comment, comment["id"]) is None
+        assert db.get(Task, task["id"]) is None
+        assert db.get(Notification, "n-cascade-test") is None
+
+    # Deleting a member who authored a comment sets Comment.author_id to NULL safely
+    temp_member = client.post(
+        "/api/v1/members",
+        json={"name": "Temp Commenter", "email": "tempc@orbitflow.com"},
+    ).json()
+    temp_comment = client.post(
+        "/api/v1/tasks/task-1/comments",
+        json={"text": "Comment before removal", "authorId": temp_member["id"]},
+    ).json()
+    assert client.delete(f"/api/v1/members/{temp_member['id']}").status_code == 204
+
+    with db_session_factory() as db:
+        stored_comment = db.get(Comment, temp_comment["id"])
+        assert stored_comment is not None
+        assert stored_comment.author_id is None
+
+
+def test_transaction_rollback_and_seed_idempotency(client, db_session_factory):
+    # Attempting to create a workspace with valid name + invalid memberIds must not leave a partial workspace
+    before_count = len(client.get("/api/v1/workspaces").json())
+    res = client.post(
+        "/api/v1/workspaces",
+        json={"name": "Should Rollback", "memberIds": ["m-invalid"]},
+    )
+    assert res.status_code == 404
+    after_count = len(client.get("/api/v1/workspaces").json())
+    assert after_count == before_count
+
+    with db_session_factory() as db:
+        assert (
+            db.scalar(select(Workspace).where(Workspace.name == "Should Rollback")) is None
+        )
+        # Re-running seed_demo_data is idempotent
+        seed_demo_data(db)
+        assert len(list(db.scalars(select(Workspace)))) == before_count
+
+
+def test_unknown_routes_and_demo_reset(client):
+    # Unknown route returns standardized 404 JSON
+    missing = client.get("/api/v1/nonexistent-endpoint")
+    assert missing.status_code == 404
+    assert missing.json() == {"detail": "Not Found"}
+
+    # Mutate settings & add workspace, then reset demo data
+    client.post("/api/v1/workspaces", json={"name": "Temporary Before Reset"})
+    client.patch("/api/v1/settings", json={"defaultView": "list"})
+
+    reset_res = client.post("/api/v1/settings/reset-demo")
+    assert reset_res.status_code == 200
+    assert reset_res.json()["defaultView"] == "kanban"
+
+    workspaces = client.get("/api/v1/workspaces").json()
+    assert all(w["name"] != "Temporary Before Reset" for w in workspaces)
+    assert len(workspaces) == 6

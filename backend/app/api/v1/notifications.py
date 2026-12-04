@@ -1,38 +1,30 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends
 
-from app.core.database import get_db
+from app.core.dependencies import get_notification_service
 from app.models import Notification
 from app.schemas import NotificationOut
+from app.services import NotificationService
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 
 
 @router.get("", response_model=list[NotificationOut])
-def list_notifications(db: Session = Depends(get_db)) -> list[Notification]:
-    return list(db.scalars(select(Notification).order_by(Notification.created_at.desc())))
+def list_notifications(
+    service: NotificationService = Depends(get_notification_service),
+) -> list[Notification]:
+    return service.list_notifications()
 
 
 @router.patch("/{notification_id}/read", response_model=NotificationOut)
 def mark_notification_read(
     notification_id: str,
-    db: Session = Depends(get_db),
+    service: NotificationService = Depends(get_notification_service),
 ) -> Notification:
-    item = db.get(Notification, notification_id)
-    if item is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Notification not found.",
-        )
-    item.read = True
-    db.commit()
-    db.refresh(item)
-    return item
+    return service.mark_notification_read(notification_id)
 
 
 @router.post("/read-all", response_model=list[NotificationOut])
-def mark_all_notifications_read(db: Session = Depends(get_db)) -> list[Notification]:
-    db.execute(update(Notification).values(read=True))
-    db.commit()
-    return list(db.scalars(select(Notification).order_by(Notification.created_at.desc())))
+def mark_all_notifications_read(
+    service: NotificationService = Depends(get_notification_service),
+) -> list[Notification]:
+    return service.mark_all_notifications_read()

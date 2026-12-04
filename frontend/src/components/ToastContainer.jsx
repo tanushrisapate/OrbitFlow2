@@ -11,9 +11,11 @@ export default function ToastContainer() {
         <div key={toast.id} className={`toast-item ${toast.variant}`}>
           <i
             className={
-              toast.variant === 'info'
-                ? 'fa-solid fa-circle-info'
-                : 'fa-solid fa-circle-check'
+              toast.variant === 'error'
+                ? 'fa-solid fa-circle-exclamation'
+                : toast.variant === 'info'
+                  ? 'fa-solid fa-circle-info'
+                  : 'fa-solid fa-circle-check'
             }
           ></i>
           <span>{toast.message}</span>

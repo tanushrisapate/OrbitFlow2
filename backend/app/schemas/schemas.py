@@ -73,9 +73,12 @@ class WorkspaceUpdate(CamelModel):
         return _strip_required(v, "Workspace name") if v is not None else None
 
 
-class WorkspaceOut(WorkspaceBase):
+class WorkspaceResponse(WorkspaceBase):
     id: str
     created_at: datetime
+
+
+WorkspaceOut = WorkspaceResponse
 
 
 # --- Projects ---
@@ -119,7 +122,7 @@ class ProjectUpdate(CamelModel):
         return _validate_due_date(v)
 
 
-class ProjectOut(CamelModel):
+class ProjectResponse(CamelModel):
     id: str
     workspace_id: str
     name: str
@@ -129,6 +132,9 @@ class ProjectOut(CamelModel):
     variant: ProjectVariant
     member_ids: list[str]
     created_at: datetime
+
+
+ProjectOut = ProjectResponse
 
 
 # --- Comments & Tasks ---
@@ -189,7 +195,7 @@ class TaskUpdate(CamelModel):
         return _validate_due_date(v)
 
 
-class TaskOut(CamelModel):
+class TaskResponse(CamelModel):
     id: str
     project_id: str
     title: str
@@ -201,6 +207,9 @@ class TaskOut(CamelModel):
     created_at: datetime
     completed_at: datetime | None
     comments: list[CommentOut] = Field(default_factory=list)
+
+
+TaskOut = TaskResponse
 
 
 # --- Members ---

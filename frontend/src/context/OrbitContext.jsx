@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { orbitApi } from '../api/orbitApi'
 import { OrbitContext } from './OrbitContextInstance'
 import {
   AVATAR_PALETTES,
@@ -33,11 +34,32 @@ function makeId(prefix) {
 
 export function OrbitProvider({ children }) {
   const [state, setState] = useState(loadPersistedState)
+  const [apiMode, setApiMode] = useState('offline')
+  const apiConnectedRef = useRef(false)
   const [activeTab, setActiveTab] = useState('dashboard')
   const [showLanding, setShowLanding] = useState(true)
   const [selectedWorkspaceFilter, setSelectedWorkspaceFilter] = useState('all')
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('all')
   const [toasts, setToasts] = useState([])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    orbitApi
+      .fetchBootstrapState(controller.signal)
+      .then((serverState) => {
+        apiConnectedRef.current = true
+        setApiMode('api')
+        setState(serverState)
+      })
+      .catch((err) => {
+        if (err?.name === 'AbortError') return
+        apiConnectedRef.current = false
+        setApiMode('offline')
+      })
+    return () => {
+      controller.abort()
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -49,7 +71,7 @@ export function OrbitProvider({ children }) {
 
   const pushToast = useCallback(
     (message, variant = 'success') => {
-      if (state.settings.showToasts === false) return
+      if (variant !== 'error' && state.settings.showToasts === false) return
       const id = makeId('toast')
       setToasts((prev) => [...prev.slice(-2), { id, message, variant }])
       setTimeout(() => {
@@ -61,6 +83,15 @@ export function OrbitProvider({ children }) {
 
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const syncActivities = useCallback(async () => {
+    try {
+      const activities = await orbitApi.getActivities()
+      setState((prev) => ({ ...prev, activities }))
+    } catch {
+      // non-fatal background sync
+    }
   }, [])
 
   const currentUserMember = useMemo(() => {
@@ -109,6 +140,24 @@ export function OrbitProvider({ children }) {
     (payload) => {
       const cleanName = payload.name?.trim()
       if (!cleanName) return null
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .createWorkspace({
+            name: cleanName,
+            description: payload.description?.trim() || '',
+            themeId: payload.themeId || 'product',
+            memberIds: payload.memberIds || [],
+          })
+          .then((created) => {
+            setState((prev) => ({ ...prev, workspaces: [created, ...prev.workspaces] }))
+            syncActivities()
+            pushToast(`Workspace "${created.name}" created`)
+          })
+          .catch((err) => pushToast(err.message || 'Failed to create workspace', 'error'))
+        return null
+      }
+
       const id = makeId('ws')
       const newWorkspace = {
         id,
@@ -133,7 +182,7 @@ export function OrbitProvider({ children }) {
       pushToast(`Workspace "${newWorkspace.name}" created`)
       return id
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   const updateWorkspace = useCallback(
@@ -144,6 +193,21 @@ export function OrbitProvider({ children }) {
         ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
         ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
       }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateWorkspace(id, cleanUpdates)
+          .then((updated) => {
+            setState((prev) => ({
+              ...prev,
+              workspaces: prev.workspaces.map((ws) => (ws.id === id ? updated : ws)),
+            }))
+            pushToast('Workspace updated')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to update workspace', 'error'))
+        return
+      }
+
       setState((prev) => ({
         ...prev,
         workspaces: prev.workspaces.map((ws) => (ws.id === id ? { ...ws, ...cleanUpdates } : ws)),
@@ -159,37 +223,53 @@ export function OrbitProvider({ children }) {
         selectedProjectFilter !== 'all' &&
         state.projects.some((p) => p.id === selectedProjectFilter && p.workspaceId === id)
 
-      setState((prev) => {
-        const target = prev.workspaces.find((w) => w.id === id)
-        const removedProjectIds = new Set(
-          prev.projects.filter((p) => p.workspaceId === id).map((p) => p.id),
-        )
-        return {
-          ...prev,
-          workspaces: prev.workspaces.filter((w) => w.id !== id),
-          projects: prev.projects.filter((p) => p.workspaceId !== id),
-          tasks: prev.tasks.filter((t) => !removedProjectIds.has(t.projectId)),
-          notifications: prev.notifications.filter(
-            (n) => !n.projectId || n.projectId === 'all' || !removedProjectIds.has(n.projectId),
-          ),
-          activities: target
-            ? prependActivity(prev.activities, {
-                type: 'update',
-                actorId: currentUserMember.id,
-                projectId: null,
-                taskId: null,
-                message: 'removed workspace',
-                detail: target.name,
-              })
-            : prev.activities,
+      const applyLocalDelete = () => {
+        setState((prev) => {
+          const target = prev.workspaces.find((w) => w.id === id)
+          const removedProjectIds = new Set(
+            prev.projects.filter((p) => p.workspaceId === id).map((p) => p.id),
+          )
+          return {
+            ...prev,
+            workspaces: prev.workspaces.filter((w) => w.id !== id),
+            projects: prev.projects.filter((p) => p.workspaceId !== id),
+            tasks: prev.tasks.filter((t) => !removedProjectIds.has(t.projectId)),
+            notifications: prev.notifications.filter(
+              (n) => !n.projectId || n.projectId === 'all' || !removedProjectIds.has(n.projectId),
+            ),
+            activities: target
+              ? prependActivity(prev.activities, {
+                  type: 'update',
+                  actorId: currentUserMember.id,
+                  projectId: null,
+                  taskId: null,
+                  message: 'removed workspace',
+                  detail: target.name,
+                })
+              : prev.activities,
+          }
+        })
+        if (selectedWorkspaceFilter === id) {
+          setSelectedWorkspaceFilter('all')
         }
-      })
-      if (selectedWorkspaceFilter === id) {
-        setSelectedWorkspaceFilter('all')
+        if (removedFromSelectedProject) {
+          setSelectedProjectFilter('all')
+        }
       }
-      if (removedFromSelectedProject) {
-        setSelectedProjectFilter('all')
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .deleteWorkspace(id)
+          .then(() => {
+            applyLocalDelete()
+            syncActivities()
+            pushToast('Workspace deleted', 'info')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to delete workspace', 'error'))
+        return
       }
+
+      applyLocalDelete()
       pushToast('Workspace deleted', 'info')
     },
     [
@@ -198,6 +278,7 @@ export function OrbitProvider({ children }) {
       selectedProjectFilter,
       selectedWorkspaceFilter,
       state.projects,
+      syncActivities,
     ],
   )
 
@@ -206,8 +287,29 @@ export function OrbitProvider({ children }) {
     (payload) => {
       const cleanName = payload.name?.trim()
       if (!cleanName) return null
-      const id = makeId('proj')
       const resolvedWorkspaceId = payload.workspaceId || state.workspaces[0]?.id || ''
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .createProject({
+            workspaceId: resolvedWorkspaceId,
+            name: cleanName,
+            description: payload.description?.trim() || '',
+            dueDate: payload.dueDate === undefined ? getOffsetIsoDate(14) : payload.dueDate,
+            symbol: payload.symbol || 'fa-solid fa-folder-open',
+            variant: payload.variant || 'green',
+            memberIds: payload.memberIds || [],
+          })
+          .then((created) => {
+            setState((prev) => ({ ...prev, projects: [created, ...prev.projects] }))
+            syncActivities()
+            pushToast(`Project "${created.name}" created`)
+          })
+          .catch((err) => pushToast(err.message || 'Failed to create project', 'error'))
+        return null
+      }
+
+      const id = makeId('proj')
       const newProject = {
         id,
         workspaceId: resolvedWorkspaceId,
@@ -234,7 +336,7 @@ export function OrbitProvider({ children }) {
       pushToast(`Project "${newProject.name}" created`)
       return id
     },
-    [currentUserMember.id, pushToast, state.workspaces],
+    [currentUserMember.id, pushToast, state.workspaces, syncActivities],
   )
 
   const updateProject = useCallback(
@@ -245,6 +347,21 @@ export function OrbitProvider({ children }) {
         ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
         ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
       }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateProject(id, cleanUpdates)
+          .then((updated) => {
+            setState((prev) => ({
+              ...prev,
+              projects: prev.projects.map((p) => (p.id === id ? updated : p)),
+            }))
+            pushToast('Project updated')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to update project', 'error'))
+        return
+      }
+
       setState((prev) => ({
         ...prev,
         projects: prev.projects.map((p) => (p.id === id ? { ...p, ...cleanUpdates } : p)),
@@ -256,33 +373,49 @@ export function OrbitProvider({ children }) {
 
   const deleteProject = useCallback(
     (id) => {
-      setState((prev) => {
-        const target = prev.projects.find((p) => p.id === id)
-        return {
-          ...prev,
-          projects: prev.projects.filter((p) => p.id !== id),
-          tasks: prev.tasks.filter((t) => t.projectId !== id),
-          notifications: prev.notifications.filter(
-            (n) => !n.projectId || n.projectId === 'all' || n.projectId !== id,
-          ),
-          activities: target
-            ? prependActivity(prev.activities, {
-                type: 'update',
-                actorId: currentUserMember.id,
-                projectId: null,
-                taskId: null,
-                message: 'deleted project',
-                detail: target.name,
-              })
-            : prev.activities,
+      const applyLocalDelete = () => {
+        setState((prev) => {
+          const target = prev.projects.find((p) => p.id === id)
+          return {
+            ...prev,
+            projects: prev.projects.filter((p) => p.id !== id),
+            tasks: prev.tasks.filter((t) => t.projectId !== id),
+            notifications: prev.notifications.filter(
+              (n) => !n.projectId || n.projectId === 'all' || n.projectId !== id,
+            ),
+            activities: target
+              ? prependActivity(prev.activities, {
+                  type: 'update',
+                  actorId: currentUserMember.id,
+                  projectId: null,
+                  taskId: null,
+                  message: 'deleted project',
+                  detail: target.name,
+                })
+              : prev.activities,
+          }
+        })
+        if (selectedProjectFilter === id) {
+          setSelectedProjectFilter('all')
         }
-      })
-      if (selectedProjectFilter === id) {
-        setSelectedProjectFilter('all')
       }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .deleteProject(id)
+          .then(() => {
+            applyLocalDelete()
+            syncActivities()
+            pushToast('Project deleted', 'info')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to delete project', 'error'))
+        return
+      }
+
+      applyLocalDelete()
       pushToast('Project deleted', 'info')
     },
-    [currentUserMember.id, pushToast, selectedProjectFilter],
+    [currentUserMember.id, pushToast, selectedProjectFilter, syncActivities],
   )
 
   // --- Task actions ---
@@ -290,11 +423,33 @@ export function OrbitProvider({ children }) {
     (payload) => {
       const cleanTitle = payload.title?.trim()
       if (!cleanTitle) return null
-      const id = makeId('task')
+      const resolvedProjectId = payload.projectId || state.projects[0]?.id || ''
       const status = payload.status || 'todo'
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .createTask({
+            projectId: resolvedProjectId,
+            title: cleanTitle,
+            description: payload.description?.trim() || '',
+            status,
+            priority: payload.priority || 'medium',
+            dueDate: payload.dueDate === undefined ? getOffsetIsoDate(7) : payload.dueDate,
+            assigneeId: payload.assigneeId || currentUserMember.id,
+          })
+          .then((created) => {
+            setState((prev) => ({ ...prev, tasks: [created, ...prev.tasks] }))
+            syncActivities()
+            pushToast(`Task "${created.title}" added`)
+          })
+          .catch((err) => pushToast(err.message || 'Failed to create task', 'error'))
+        return null
+      }
+
+      const id = makeId('task')
       const newTask = {
         id,
-        projectId: payload.projectId || state.projects[0]?.id || '',
+        projectId: resolvedProjectId,
         title: cleanTitle,
         description: payload.description?.trim() || '',
         status,
@@ -320,7 +475,7 @@ export function OrbitProvider({ children }) {
       pushToast(`Task "${newTask.title}" added`)
       return id
     },
-    [currentUserMember.id, pushToast, state.projects],
+    [currentUserMember.id, pushToast, state.projects, syncActivities],
   )
 
   const moveTask = useCallback(
@@ -328,6 +483,9 @@ export function OrbitProvider({ children }) {
       const currentTask = state.tasks.find((t) => t.id === taskId)
       if (!currentTask || currentTask.status === newStatus) return
       const statusMeta = TASK_STATUSES.find((s) => s.id === newStatus)
+      const previousStatus = currentTask.status
+      const previousCompletedAt = currentTask.completedAt
+
       setState((prev) => {
         const existing = prev.tasks.find((t) => t.id === taskId)
         if (!existing || existing.status === newStatus) return prev
@@ -355,9 +513,35 @@ export function OrbitProvider({ children }) {
           }),
         }
       })
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateTask(taskId, { status: newStatus })
+          .then((updated) => {
+            setState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+            }))
+            syncActivities()
+            pushToast(`Moved to ${statusMeta?.label || newStatus}`)
+          })
+          .catch((err) => {
+            setState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) =>
+                t.id === taskId
+                  ? { ...t, status: previousStatus, completedAt: previousCompletedAt }
+                  : t,
+              ),
+            }))
+            pushToast(err.message || 'Failed to update task status', 'error')
+          })
+        return
+      }
+
       pushToast(`Moved to ${statusMeta?.label || newStatus}`)
     },
-    [currentUserMember.id, pushToast, state.tasks],
+    [currentUserMember.id, pushToast, state.tasks, syncActivities],
   )
 
   const updateTask = useCallback(
@@ -368,6 +552,22 @@ export function OrbitProvider({ children }) {
         ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
         ...(updates.description !== undefined ? { description: updates.description.trim() } : {}),
       }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateTask(taskId, cleanUpdates)
+          .then((updated) => {
+            setState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+            }))
+            if (cleanUpdates.status !== undefined) syncActivities()
+            pushToast('Task updated')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to update task', 'error'))
+        return
+      }
+
       setState((prev) => {
         const existing = prev.tasks.find((t) => t.id === taskId)
         if (!existing) return prev
@@ -404,37 +604,71 @@ export function OrbitProvider({ children }) {
       })
       pushToast('Task updated')
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   const deleteTask = useCallback(
     (taskId) => {
-      setState((prev) => {
-        const target = prev.tasks.find((t) => t.id === taskId)
-        return {
-          ...prev,
-          tasks: prev.tasks.filter((t) => t.id !== taskId),
-          activities: target
-            ? prependActivity(prev.activities, {
-                type: 'update',
-                actorId: currentUserMember.id,
-                projectId: target.projectId,
-                taskId: null,
-                message: 'deleted a task',
-                detail: target.title,
-              })
-            : prev.activities,
-        }
-      })
+      const applyLocalDelete = () => {
+        setState((prev) => {
+          const target = prev.tasks.find((t) => t.id === taskId)
+          return {
+            ...prev,
+            tasks: prev.tasks.filter((t) => t.id !== taskId),
+            activities: target
+              ? prependActivity(prev.activities, {
+                  type: 'update',
+                  actorId: currentUserMember.id,
+                  projectId: target.projectId,
+                  taskId: null,
+                  message: 'deleted a task',
+                  detail: target.title,
+                })
+              : prev.activities,
+          }
+        })
+      }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .deleteTask(taskId)
+          .then(() => {
+            applyLocalDelete()
+            syncActivities()
+            pushToast('Task deleted', 'info')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to delete task', 'error'))
+        return
+      }
+
+      applyLocalDelete()
       pushToast('Task deleted', 'info')
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   const addTaskComment = useCallback(
     (taskId, text) => {
       const clean = text.trim()
       if (!clean) return
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .addTaskComment(taskId, { text: clean, authorId: currentUserMember.id })
+          .then((newComment) => {
+            setState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) =>
+                t.id === taskId ? { ...t, comments: [...(t.comments || []), newComment] } : t,
+              ),
+            }))
+            syncActivities()
+            pushToast('Comment posted')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to post comment', 'error'))
+        return
+      }
+
       setState((prev) => {
         const target = prev.tasks.find((t) => t.id === taskId)
         if (!target) return prev
@@ -462,19 +696,49 @@ export function OrbitProvider({ children }) {
       })
       pushToast('Comment posted')
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   // --- Member actions ---
   const addMember = useCallback(
     (payload) => {
-      const id = makeId('m')
       const name = payload.name.trim()
+      const email = payload.email.trim()
+      if (!name || !email) return null
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .createMember({
+            name,
+            email,
+            role: payload.role || 'Member',
+            workspaceIds: payload.workspaceIds || [],
+          })
+          .then((created) => {
+            setState((prev) => ({
+              ...prev,
+              members: [...prev.members, created],
+              workspaces: payload.workspaceIds?.length
+                ? prev.workspaces.map((ws) =>
+                    payload.workspaceIds.includes(ws.id)
+                      ? { ...ws, memberIds: [...ws.memberIds, created.id] }
+                      : ws,
+                  )
+                : prev.workspaces,
+            }))
+            syncActivities()
+            pushToast(`${created.name} added to team`)
+          })
+          .catch((err) => pushToast(err.message || 'Failed to add member', 'error'))
+        return null
+      }
+
+      const id = makeId('m')
       const newMember = {
         id,
         name,
         initials: getInitials(name),
-        email: payload.email.trim(),
+        email,
         role: payload.role || 'Member',
         paletteIndex: Math.floor(Math.random() * AVATAR_PALETTES.length),
       }
@@ -500,11 +764,25 @@ export function OrbitProvider({ children }) {
       pushToast(`${name} added to team`)
       return id
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   const updateMember = useCallback(
     (memberId, updates) => {
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateMember(memberId, updates)
+          .then((updated) => {
+            setState((prev) => ({
+              ...prev,
+              members: prev.members.map((m) => (m.id === memberId ? updated : m)),
+            }))
+            pushToast('Member updated')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to update member', 'error'))
+        return
+      }
+
       setState((prev) => ({
         ...prev,
         members: prev.members.map((m) =>
@@ -528,41 +806,65 @@ export function OrbitProvider({ children }) {
         pushToast('Cannot remove the workspace owner', 'info')
         return
       }
-      setState((prev) => {
-        const target = prev.members.find((m) => m.id === memberId)
-        return {
-          ...prev,
-          members: prev.members.filter((m) => m.id !== memberId),
-          workspaces: prev.workspaces.map((ws) => ({
-            ...ws,
-            memberIds: ws.memberIds.filter((id) => id !== memberId),
-          })),
-          projects: prev.projects.map((p) => ({
-            ...p,
-            memberIds: p.memberIds.filter((id) => id !== memberId),
-          })),
-          tasks: prev.tasks.map((t) =>
-            t.assigneeId === memberId ? { ...t, assigneeId: 'm-ts' } : t,
-          ),
-          activities: target
-            ? prependActivity(prev.activities, {
-                type: 'member',
-                actorId: currentUserMember.id,
-                projectId: null,
-                taskId: null,
-                message: 'removed team member',
-                detail: target.name,
-              })
-            : prev.activities,
-        }
-      })
+
+      const applyLocalRemove = () => {
+        setState((prev) => {
+          const target = prev.members.find((m) => m.id === memberId)
+          return {
+            ...prev,
+            members: prev.members.filter((m) => m.id !== memberId),
+            workspaces: prev.workspaces.map((ws) => ({
+              ...ws,
+              memberIds: ws.memberIds.filter((id) => id !== memberId),
+            })),
+            projects: prev.projects.map((p) => ({
+              ...p,
+              memberIds: p.memberIds.filter((id) => id !== memberId),
+            })),
+            tasks: prev.tasks.map((t) =>
+              t.assigneeId === memberId ? { ...t, assigneeId: 'm-ts' } : t,
+            ),
+            activities: target
+              ? prependActivity(prev.activities, {
+                  type: 'member',
+                  actorId: currentUserMember.id,
+                  projectId: null,
+                  taskId: null,
+                  message: 'removed team member',
+                  detail: target.name,
+                })
+              : prev.activities,
+          }
+        })
+      }
+
+      if (apiConnectedRef.current) {
+        orbitApi
+          .deleteMember(memberId)
+          .then(() => {
+            applyLocalRemove()
+            syncActivities()
+            pushToast('Member removed', 'info')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to remove member', 'error'))
+        return
+      }
+
+      applyLocalRemove()
       pushToast('Member removed', 'info')
     },
-    [currentUserMember.id, pushToast],
+    [currentUserMember.id, pushToast, syncActivities],
   )
 
   // --- Notification & Settings actions ---
   const markAllNotificationsRead = useCallback(() => {
+    if (apiConnectedRef.current) {
+      orbitApi
+        .markAllNotificationsRead()
+        .then((notifications) => setState((prev) => ({ ...prev, notifications })))
+        .catch(() => {})
+      return
+    }
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) => ({ ...n, read: true })),
@@ -570,6 +872,18 @@ export function OrbitProvider({ children }) {
   }, [])
 
   const markNotificationRead = useCallback((id) => {
+    if (apiConnectedRef.current) {
+      orbitApi
+        .markNotificationRead(id)
+        .then((updated) =>
+          setState((prev) => ({
+            ...prev,
+            notifications: prev.notifications.map((n) => (n.id === id ? updated : n)),
+          })),
+        )
+        .catch(() => {})
+      return
+    }
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) => (n.id === id ? { ...n, read: true } : n)),
@@ -578,20 +892,51 @@ export function OrbitProvider({ children }) {
 
   const updateSettings = useCallback(
     (updates) => {
+      if (apiConnectedRef.current) {
+        orbitApi
+          .updateSettings(updates)
+          .then((nextSettings) => {
+            setState((prev) => {
+              const nextMembers =
+                updates.userName || updates.userEmail
+                  ? prev.members.map((m) =>
+                      m.id === 'm-ts'
+                        ? {
+                            ...m,
+                            name: nextSettings.userName,
+                            initials: getInitials(nextSettings.userName),
+                            email: nextSettings.userEmail,
+                          }
+                        : m,
+                    )
+                  : prev.members
+              return {
+                ...prev,
+                settings: nextSettings,
+                members: nextMembers,
+              }
+            })
+            pushToast('Settings saved')
+          })
+          .catch((err) => pushToast(err.message || 'Failed to save settings', 'error'))
+        return
+      }
+
       setState((prev) => {
         const nextSettings = { ...prev.settings, ...updates }
-        const nextMembers = updates.userName || updates.userEmail
-          ? prev.members.map((m) =>
-              m.id === 'm-ts'
-                ? {
-                    ...m,
-                    name: nextSettings.userName,
-                    initials: getInitials(nextSettings.userName),
-                    email: nextSettings.userEmail,
-                  }
-                : m,
-            )
-          : prev.members
+        const nextMembers =
+          updates.userName || updates.userEmail
+            ? prev.members.map((m) =>
+                m.id === 'm-ts'
+                  ? {
+                      ...m,
+                      name: nextSettings.userName,
+                      initials: getInitials(nextSettings.userName),
+                      email: nextSettings.userEmail,
+                    }
+                  : m,
+              )
+            : prev.members
         return {
           ...prev,
           settings: nextSettings,
@@ -604,6 +949,20 @@ export function OrbitProvider({ children }) {
   )
 
   const resetDemoData = useCallback(() => {
+    if (apiConnectedRef.current) {
+      orbitApi
+        .resetDemo()
+        .then(() => orbitApi.fetchBootstrapState())
+        .then((freshState) => {
+          setState(freshState)
+          setSelectedWorkspaceFilter('all')
+          setSelectedProjectFilter('all')
+          pushToast('Demo data restored to defaults')
+        })
+        .catch((err) => pushToast(err.message || 'Failed to reset demo data', 'error'))
+      return
+    }
+
     const fresh = createInitialData()
     setState(fresh)
     setSelectedWorkspaceFilter('all')
@@ -627,6 +986,7 @@ export function OrbitProvider({ children }) {
 
   const value = {
     state,
+    apiMode,
     stats,
     currentUserMember,
     activeTab,

@@ -1,7 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -13,6 +13,8 @@ from app.models import (
     Task,
     UserSettings,
     Workspace,
+    project_members,
+    workspace_members,
 )
 
 DEFAULT_OWNER_ID = "m-ts"
@@ -378,3 +380,19 @@ def seed_demo_data(db: Session) -> None:
         )
     )
     db.commit()
+
+
+def reset_demo_data(db: Session) -> None:
+    """Clear all persisted tables and restore the default demo seed state."""
+    db.execute(delete(Comment))
+    db.execute(delete(Task))
+    db.execute(delete(project_members))
+    db.execute(delete(Project))
+    db.execute(delete(workspace_members))
+    db.execute(delete(Workspace))
+    db.execute(delete(Activity))
+    db.execute(delete(Notification))
+    db.execute(delete(UserSettings))
+    db.execute(delete(Member))
+    db.commit()
+    seed_demo_data(db)

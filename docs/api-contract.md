@@ -1,14 +1,14 @@
-# Orbit Flow API Contract (Draft)
+# Orbit Flow API Contract
 
-> **Status:** Target contract for the planned FastAPI backend. The React frontend currently runs with client-side state persisted to `localStorage` (`orbitflow_state_v1`) in `frontend/src/context/OrbitContext.jsx`.
+> **Status:** Implemented in `backend/` (FastAPI + SQLAlchemy + Alembic). The React frontend (`frontend/src/context/OrbitContext.jsx`) syncs with this API via `VITE_API_BASE_URL` and falls back to browser `localStorage` (`orbitflow_state_v1`) when offline.
 
 ## Conventions
 
 - **Base URL:** `${VITE_API_BASE_URL}` (default `http://localhost:8000/api/v1`)
 - **Content type:** `application/json`
 - **Timestamps:** ISO-8601 UTC strings (e.g. `2026-12-02T12:00:00Z`); date-only fields (`dueDate`) use `YYYY-MM-DD`.
-- **Authentication (planned):** `Authorization: Bearer <access_token>`
-- **Errors:** Standard FastAPI JSON responses (`400`, `401`, `403`, `404`, `422`) with `{ "detail": "<message>" }`.
+- **Naming:** Python schemas use `snake_case` internally and serialize/validate as `camelCase` at the JSON boundary.
+- **Errors:** Standard FastAPI JSON responses (`400`, `404`, `409`, `422`, `500`) with `{ "detail": "<message>" }`. Validation errors (`422`) also include `errors: [{ "field", "message" }]`.
 
 ---
 
@@ -16,13 +16,13 @@
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/health` | Service readiness check (`{ "status": "ok" }`) |
+| `GET` | `/health` | Service readiness check (`{ "status": "ok" }`, available at both `/health` and `/api/v1/health`) |
 
 ---
 
 ## Workspaces
 
-**Resource shape:**
+**Resource shape (`WorkspaceResponse`):**
 ```json
 {
   "id": "ws-product",
@@ -37,16 +37,17 @@ Allowed `themeId` values: `product`, `ai`, `hackathon`, `research`, `placement`,
 
 | Method | Path | Body / Query | Response |
 | --- | --- | --- | --- |
-| `GET` | `/workspaces` | — | `Workspace[]` |
-| `POST` | `/workspaces` | `{ name, description?, themeId?, memberIds? }` | `201 Workspace` |
-| `PATCH` | `/workspaces/{workspaceId}` | Partial `{ name, description, themeId, memberIds }` | `200 Workspace` |
-| `DELETE` | `/workspaces/{workspaceId}` | Cascades to workspace projects & tasks | `204 No Content` |
+| `GET` | `/workspaces` | Optional `?q=&sortBy=recent\|name&sortOrder=asc\|desc` | `WorkspaceResponse[]` |
+| `GET` | `/workspaces/{workspaceId}` | — | `200 WorkspaceResponse` |
+| `POST` | `/workspaces` | `{ name, description?, themeId?, memberIds? }` | `201 WorkspaceResponse` |
+| `PATCH` | `/workspaces/{workspaceId}` | Partial `{ name, description, themeId, memberIds }` | `200 WorkspaceResponse` |
+| `DELETE` | `/workspaces/{workspaceId}` | Cascades to workspace projects, tasks, comments & project notifications | `204 No Content` |
 
 ---
 
 ## Projects
 
-**Resource shape:**
+**Resource shape (`ProjectResponse`):**
 ```json
 {
   "id": "proj-orbitflow",
@@ -64,16 +65,17 @@ Allowed `variant` values: `green`, `yellow`.
 
 | Method | Path | Body / Query | Response |
 | --- | --- | --- | --- |
-| `GET` | `/projects` | Optional `?workspaceId=` | `Project[]` |
-| `POST` | `/projects` | `{ workspaceId, name, description?, dueDate?, symbol?, variant?, memberIds? }` | `201 Project` |
-| `PATCH` | `/projects/{projectId}` | Partial project fields | `200 Project` |
-| `DELETE` | `/projects/{projectId}` | Cascades to project tasks | `204 No Content` |
+| `GET` | `/projects` | Optional `?workspaceId=&status=active\|completed&q=&sortBy=recent\|progress\|due\|name` | `ProjectResponse[]` |
+| `GET` | `/projects/{projectId}` | — | `200 ProjectResponse` |
+| `POST` | `/projects` | `{ workspaceId, name, description?, dueDate?, symbol?, variant?, memberIds? }` | `201 ProjectResponse` |
+| `PATCH` | `/projects/{projectId}` | Partial project fields | `200 ProjectResponse` |
+| `DELETE` | `/projects/{projectId}` | Cascades to project tasks, comments & project notifications | `204 No Content` |
 
 ---
 
 ## Tasks & Comments
 
-**Resource shape:**
+**Resource shape (`TaskResponse`):**
 ```json
 {
   "id": "task-10",
@@ -101,11 +103,13 @@ Allowed `priority`: `high`, `medium`, `low`.
 
 | Method | Path | Body / Query | Response |
 | --- | --- | --- | --- |
-| `GET` | `/tasks` | Optional `?projectId=&status=&priority=&q=` | `Task[]` |
-| `POST` | `/tasks` | `{ projectId, title, description?, status?, priority?, dueDate?, assigneeId? }` | `201 Task` |
-| `PATCH` | `/tasks/{taskId}` | Partial `{ title, description, status, priority, dueDate, assigneeId, projectId }` | `200 Task` |
-| `DELETE` | `/tasks/{taskId}` | — | `204 No Content` |
-| `POST` | `/tasks/{taskId}/comments` | `{ text }` | `201 Comment` |
+| `GET` | `/tasks` | Optional `?projectId=&status=&priority=&assigneeId=&overdue=true\|false&q=&sortBy=recent\|dueDate\|priority\|title&sortOrder=asc\|desc` | `TaskResponse[]` |
+| `GET` | `/tasks/{taskId}` | — | `200 TaskResponse` |
+| `POST` | `/tasks` | `{ projectId, title, description?, status?, priority?, dueDate?, assigneeId? }` | `201 TaskResponse` |
+| `PATCH` | `/tasks/{taskId}` | Partial `{ title, description, status, priority, dueDate, assigneeId, projectId }` | `200 TaskResponse` |
+| `DELETE` | `/tasks/{taskId}` | Cascades to task comments | `204 No Content` |
+| `GET` | `/tasks/{taskId}/comments` | — | `200 Comment[]` |
+| `POST` | `/tasks/{taskId}/comments` | `{ text, authorId? }` | `201 Comment` |
 
 ---
 
@@ -116,9 +120,10 @@ Allowed `priority`: `high`, `medium`, `low`.
 | Method | Path | Body / Query | Response |
 | --- | --- | --- | --- |
 | `GET` | `/members` | Optional `?role=&q=` | `Member[]` |
+| `GET` | `/members/{memberId}` | — | `200 Member` |
 | `POST` | `/members` | `{ name, email, role?, workspaceIds? }` | `201 Member` |
 | `PATCH` | `/members/{memberId}` | Partial `{ name, email, role }` | `200 Member` |
-| `DELETE` | `/members/{memberId}` | Reassigns tasks to workspace owner | `204 No Content` |
+| `DELETE` | `/members/{memberId}` | Reassigns tasks to workspace owner (`m-ts`); rejects removing owner (`400`) | `204 No Content` |
 
 ---
 
@@ -127,9 +132,10 @@ Allowed `priority`: `high`, `medium`, `low`.
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/activities?projectId=&type=&q=` | Chronological activity feed (`create`, `update`, `status`, `complete`, `comment`, `member`) |
-| `GET` | `/analytics/summary?period=month&projectId=` | Aggregated counts (`total`, `completed`, `inProgress`, `todo`, `pending`, `overdue`, `completionRate`) and trend series (`week`, `month`, `year`) |
+| `GET` | `/analytics/summary?period=week\|month\|year&projectId=` | Aggregated counts (`total`, `completed`, `inProgress`, `todo`, `pending`, `overdue`, `completionRate`) and `trend` series |
 | `GET` | `/notifications` | Current user's notifications (`id`, `title`, `time`, `read`, `targetTab`, `projectId`) |
 | `PATCH` | `/notifications/{notificationId}/read` | Mark single notification as read |
 | `POST` | `/notifications/read-all` | Mark all notifications as read |
 | `GET` | `/settings` | Fetch profile & UI preferences (`userName`, `userEmail`, `userRole`, `defaultView`, `showToasts`, `compactCards`) |
-| `PATCH` | `/settings` | Update profile & UI preferences |
+| `PATCH` | `/settings` | Update profile & UI preferences (syncs owner member profile) |
+| `POST` | `/settings/reset-demo` | Reset database to initial seeded demo data |

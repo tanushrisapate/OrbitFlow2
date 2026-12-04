@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
+from app.core.exceptions import register_exception_handlers
 from app.schemas import HealthResponse
 from app.seed import seed_demo_data
 
@@ -37,6 +38,7 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)
+    register_exception_handlers(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["Health"])
     def root_health() -> HealthResponse:
