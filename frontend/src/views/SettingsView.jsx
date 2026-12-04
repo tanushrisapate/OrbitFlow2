@@ -6,16 +6,16 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function SettingsView() {
   const { state, updateSettings, resetDemoData } = useOrbit()
-  const [userName, setUserName] = useState(state.settings.userName)
-  const [userEmail, setUserEmail] = useState(state.settings.userEmail)
-  const [userRole, setUserRole] = useState(state.settings.userRole)
+  const [draft, setDraft] = useState({})
   const [errors, setErrors] = useState({})
+
+  const userName = draft.userName ?? state.settings.userName
+  const userEmail = draft.userEmail ?? state.settings.userEmail
+  const userRole = draft.userRole ?? state.settings.userRole
 
   const handleReset = () => {
     resetDemoData()
-    setUserName('Tanushri Sapate')
-    setUserEmail('tanushri@orbitflow.com')
-    setUserRole('Workspace Owner')
+    setDraft({})
     setErrors({})
   }
 
@@ -40,6 +40,7 @@ export default function SettingsView() {
       userEmail: userEmail.trim(),
       userRole: userRole.trim() || 'Workspace Owner',
     })
+    setDraft({})
   }
 
   return (
@@ -61,7 +62,7 @@ export default function SettingsView() {
                 type="text"
                 value={userName}
                 onChange={(e) => {
-                  setUserName(e.target.value)
+                  setDraft((prev) => ({ ...prev, userName: e.target.value }))
                   if (errors.userName) setErrors((prev) => ({ ...prev, userName: '' }))
                 }}
               />
@@ -76,7 +77,7 @@ export default function SettingsView() {
                 type="email"
                 value={userEmail}
                 onChange={(e) => {
-                  setUserEmail(e.target.value)
+                  setDraft((prev) => ({ ...prev, userEmail: e.target.value }))
                   if (errors.userEmail) setErrors((prev) => ({ ...prev, userEmail: '' }))
                 }}
               />
@@ -90,7 +91,7 @@ export default function SettingsView() {
                 className="form-input"
                 type="text"
                 value={userRole}
-                onChange={(e) => setUserRole(e.target.value)}
+                onChange={(e) => setDraft((prev) => ({ ...prev, userRole: e.target.value }))}
               />
             </div>
 

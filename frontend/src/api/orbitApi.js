@@ -1,103 +1,314 @@
-const API_BASE_URL = (
+export const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api/v1'
 ).replace(/\/$/, '')
 
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, errors = []) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.errors = Array.isArray(errors) ? errors : []
+  }
+
+  get isAuthError() {
+    return this.status === 401
+  }
+
+  get isForbidden() {
+    return this.status === 403
   }
 }
 
-async function request(path, options = {}) {
+let inMemoryAccessToken = null
+let onAuthExpiredCallback = null
+let onSessionUpdatedCallback = null
+let activeRefreshPromise = null
+
+export function setAccessToken(token) {
+  inMemoryAccessToken = token || null
+}
+
+export function getAccessToken() {
+  return inMemoryAccessToken
+}
+
+export function setAuthCallbacks({ onAuthExpired, onSessionUpdated } = {}) {
+  onAuthExpiredCallback = onAuthExpired || null
+  onSessionUpdatedCallback = onSessionUpdated || null
+}
+
+function buildQuery(params) {
+  if (!params) return ''
+  const search = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') {
+      search.set(key, String(value))
+    }
+  })
+  const qs = search.toString()
+  return qs ? `?${qs}` : ''
+}
+
+async function parseErrorResponse(res) {
+  let data = null
+  const contentType = res.headers.get('content-type') || ''
+  if (contentType.includes('application/json')) {
+    data = await res.json().catch(() => null)
+  }
+  const detail =
+    (data && typeof data.detail === 'string' && data.detail) ||
+    `Request failed (${res.status})`
+  const errors = data && Array.isArray(data.errors) ? data.errors : []
+  return new ApiError(detail, res.status, errors)
+}
+
+async function rawFetch(path, options = {}) {
   const headers = { ...(options.headers || {}) }
   let body = options.body
   if (body !== undefined && typeof body !== 'string') {
     headers['Content-Type'] = 'application/json'
     body = JSON.stringify(body)
   }
+  if (!options.skipAuth && inMemoryAccessToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${inMemoryAccessToken}`
+  }
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
+  return fetch(`${API_BASE_URL}${path}`, {
+    method: options.method || 'GET',
     headers,
     body,
+    signal: options.signal,
+    credentials: 'include',
   })
+}
+
+async function refreshAccessSession() {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise
+  }
+
+  activeRefreshPromise = (async () => {
+    const res = await rawFetch('/auth/refresh', {
+      method: 'POST',
+      skipAuth: true,
+    })
+    if (!res.ok) {
+      setAccessToken(null)
+      throw await parseErrorResponse(res)
+    }
+    const authData = await res.json()
+    setAccessToken(authData.accessToken)
+    if (onSessionUpdatedCallback) {
+      onSessionUpdatedCallback(authData)
+    }
+    return authData
+  })().finally(() => {
+    activeRefreshPromise = null
+  })
+
+  return activeRefreshPromise
+}
+
+async function request(path, options = {}) {
+  const { retryOn401 = true, ...fetchOptions } = options
+  let res = await rawFetch(path, fetchOptions)
+
+  if (res.status === 401 && retryOn401 && !fetchOptions.skipAuth) {
+    try {
+      await refreshAccessSession()
+      res = await rawFetch(path, fetchOptions)
+    } catch (refreshErr) {
+      setAccessToken(null)
+      if (onAuthExpiredCallback) {
+        onAuthExpiredCallback(refreshErr)
+      }
+      throw refreshErr
+    }
+  }
 
   if (res.status === 204) {
     return null
   }
 
-  let data = null
+  if (!res.ok) {
+    throw await parseErrorResponse(res)
+  }
+
   const contentType = res.headers.get('content-type') || ''
   if (contentType.includes('application/json')) {
-    data = await res.json().catch(() => null)
+    return res.json()
   }
-
-  if (!res.ok) {
-    const detail =
-      (data && typeof data.detail === 'string' && data.detail) ||
-      `Request failed (${res.status})`
-    throw new ApiError(detail, res.status)
-  }
-
-  return data
+  return null
 }
 
 export const orbitApi = {
-  health: () => request('/health'),
+  health: (signal) =>
+    request('/health', { signal, skipAuth: true, retryOn401: false }),
 
-  getWorkspaces: (signal) => request('/workspaces', { signal }),
-  createWorkspace: (payload) => request('/workspaces', { method: 'POST', body: payload }),
+  // --- Auth ---
+  register: async (payload) => {
+    const data = await request('/auth/register', {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+      retryOn401: false,
+    })
+    setAccessToken(data.accessToken)
+    return data
+  },
+
+  login: async (payload) => {
+    const data = await request('/auth/login', {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+      retryOn401: false,
+    })
+    setAccessToken(data.accessToken)
+    return data
+  },
+
+  refresh: () => refreshAccessSession(),
+
+  logout: async () => {
+    try {
+      await request('/auth/logout', {
+        method: 'POST',
+        skipAuth: true,
+        retryOn401: false,
+      })
+    } finally {
+      setAccessToken(null)
+    }
+  },
+
+  me: (signal) => request('/auth/me', { signal }),
+
+  // --- Workspaces & Workspace Members ---
+  getWorkspaces: (params, signal) =>
+    request(`/workspaces${buildQuery(params)}`, { signal }),
+  createWorkspace: (payload) =>
+    request('/workspaces', { method: 'POST', body: payload }),
   updateWorkspace: (id, updates) =>
-    request(`/workspaces/${encodeURIComponent(id)}`, { method: 'PATCH', body: updates }),
+    request(`/workspaces/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: updates,
+    }),
   deleteWorkspace: (id) =>
     request(`/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getProjects: (signal) => request('/projects', { signal }),
-  createProject: (payload) => request('/projects', { method: 'POST', body: payload }),
+  getWorkspaceMembers: (workspaceId, signal) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/members`, { signal }),
+  inviteWorkspaceMember: (workspaceId, payload) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/members`, {
+      method: 'POST',
+      body: payload,
+    }),
+  updateWorkspaceMemberRole: (workspaceId, memberId, payload) =>
+    request(
+      `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'PATCH', body: payload },
+    ),
+  removeWorkspaceMember: (workspaceId, memberId) =>
+    request(
+      `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' },
+    ),
+
+  // --- Projects ---
+  getProjects: (params, signal) =>
+    request(`/projects${buildQuery(params)}`, { signal }),
+  createProject: (payload) =>
+    request('/projects', { method: 'POST', body: payload }),
   updateProject: (id, updates) =>
-    request(`/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: updates }),
+    request(`/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: updates,
+    }),
   deleteProject: (id) =>
     request(`/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getTasks: (signal) => request('/tasks', { signal }),
-  createTask: (payload) => request('/tasks', { method: 'POST', body: payload }),
+  // --- Tasks & Comments ---
+  getTasks: (params, signal) =>
+    request(`/tasks${buildQuery(params)}`, { signal }),
+  createTask: (payload) =>
+    request('/tasks', { method: 'POST', body: payload }),
   updateTask: (id, updates) =>
-    request(`/tasks/${encodeURIComponent(id)}`, { method: 'PATCH', body: updates }),
+    request(`/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: updates,
+    }),
   deleteTask: (id) =>
     request(`/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getTaskComments: (taskId, signal) =>
+    request(`/tasks/${encodeURIComponent(taskId)}/comments`, { signal }),
   addTaskComment: (taskId, payload) =>
-    request(`/tasks/${encodeURIComponent(taskId)}/comments`, { method: 'POST', body: payload }),
+    request(`/tasks/${encodeURIComponent(taskId)}/comments`, {
+      method: 'POST',
+      body: payload,
+    }),
 
-  getMembers: (signal) => request('/members', { signal }),
-  createMember: (payload) => request('/members', { method: 'POST', body: payload }),
+  // --- Members ---
+  getMembers: (params, signal) =>
+    request(`/members${buildQuery(params)}`, { signal }),
+  createMember: (payload) =>
+    request('/members', { method: 'POST', body: payload }),
   updateMember: (id, updates) =>
-    request(`/members/${encodeURIComponent(id)}`, { method: 'PATCH', body: updates }),
+    request(`/members/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: updates,
+    }),
   deleteMember: (id) =>
     request(`/members/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getActivities: (signal) => request('/activities', { signal }),
+  // --- Feed, Analytics, Notifications & Settings ---
+  getActivities: (params, signal) =>
+    request(`/activities${buildQuery(params)}`, { signal }),
+  getAnalyticsSummary: (params, signal) =>
+    request(`/analytics/summary${buildQuery(params)}`, { signal }),
   getNotifications: (signal) => request('/notifications', { signal }),
   markNotificationRead: (id) =>
     request(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
-  markAllNotificationsRead: () => request('/notifications/read-all', { method: 'POST' }),
+  markAllNotificationsRead: () =>
+    request('/notifications/read-all', { method: 'POST' }),
 
   getSettings: (signal) => request('/settings', { signal }),
-  updateSettings: (updates) => request('/settings', { method: 'PATCH', body: updates }),
+  updateSettings: (updates) =>
+    request('/settings', { method: 'PATCH', body: updates }),
   resetDemo: () => request('/settings/reset-demo', { method: 'POST' }),
 
   async fetchBootstrapState(signal) {
     const [members, workspaces, projects, tasks, activities, notifications, settings] =
       await Promise.all([
-        this.getMembers(signal),
-        this.getWorkspaces(signal),
-        this.getProjects(signal),
-        this.getTasks(signal),
-        this.getActivities(signal),
+        this.getMembers(null, signal),
+        this.getWorkspaces(null, signal),
+        this.getProjects(null, signal),
+        this.getTasks(null, signal),
+        this.getActivities(null, signal),
         this.getNotifications(signal),
         this.getSettings(signal),
       ])
-    return { members, workspaces, projects, tasks, activities, notifications, settings }
+
+    const workspaceMemberEntries = await Promise.all(
+      workspaces.map(async (ws) => {
+        try {
+          const list = await this.getWorkspaceMembers(ws.id, signal)
+          return [ws.id, list]
+        } catch {
+          return [ws.id, []]
+        }
+      }),
+    )
+
+    return {
+      members,
+      workspaces,
+      workspaceMembersByWsId: Object.fromEntries(workspaceMemberEntries),
+      projects,
+      tasks,
+      activities,
+      notifications,
+      settings,
+    }
   },
 }

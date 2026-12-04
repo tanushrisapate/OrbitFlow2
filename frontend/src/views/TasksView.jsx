@@ -15,6 +15,8 @@ import {
 export default function TasksView() {
   const {
     state,
+    currentUserMember,
+    canDeleteTask,
     setActiveTab,
     selectedProjectFilter,
     setSelectedProjectFilter,
@@ -25,7 +27,9 @@ export default function TasksView() {
     addTaskComment,
   } = useOrbit()
 
-  const [viewMode, setViewMode] = useState(state.settings.defaultView || 'kanban')
+  const [viewModeOverride, setViewModeOverride] = useState(null)
+  const viewMode = viewModeOverride ?? (state.settings.defaultView || 'kanban')
+  const setViewMode = (mode) => setViewModeOverride(mode)
   const [search, setSearch] = useState('')
   const [priorityFilter, setPriorityFilter] = useState('all')
   const [draggedTaskId, setDraggedTaskId] = useState(null)
@@ -43,7 +47,7 @@ export default function TasksView() {
   const [newStatus, setNewStatus] = useState('todo')
   const [newPriority, setNewPriority] = useState('medium')
   const [newDueDate, setNewDueDate] = useState(() => getOffsetIsoDate(7))
-  const [newAssigneeId, setNewAssigneeId] = useState(state.members[0]?.id || 'm-ts')
+  const [newAssigneeId, setNewAssigneeId] = useState(() => currentUserMember.id)
   const [newErrors, setNewErrors] = useState({})
 
   // Edit Task draft state
@@ -53,7 +57,7 @@ export default function TasksView() {
   const [editStatus, setEditStatus] = useState('todo')
   const [editPriority, setEditPriority] = useState('medium')
   const [editDueDate, setEditDueDate] = useState('')
-  const [editAssigneeId, setEditAssigneeId] = useState('m-ts')
+  const [editAssigneeId, setEditAssigneeId] = useState(() => currentUserMember.id)
   const [editErrors, setEditErrors] = useState({})
 
   const memberMap = useMemo(
@@ -64,6 +68,20 @@ export default function TasksView() {
     () => Object.fromEntries(state.projects.map((p) => [p.id, p])),
     [state.projects],
   )
+  const workspaceMap = useMemo(
+    () => Object.fromEntries(state.workspaces.map((w) => [w.id, w])),
+    [state.workspaces],
+  )
+
+  const getProjectMembers = (projectId) => {
+    const proj = projectMap[projectId]
+    const ws = proj ? workspaceMap[proj.workspaceId] : null
+    if (ws?.memberIds?.length) {
+      const scoped = ws.memberIds.map((id) => memberMap[id]).filter(Boolean)
+      if (scoped.length > 0) return scoped
+    }
+    return state.members
+  }
 
   const hasActiveFilters =
     search.trim() !== '' || selectedProjectFilter !== 'all' || priorityFilter !== 'all'
@@ -102,7 +120,7 @@ export default function TasksView() {
     setNewStatus(status)
     setNewPriority('medium')
     setNewDueDate(getOffsetIsoDate(7))
-    setNewAssigneeId(state.members[0]?.id || 'm-ts')
+    setNewAssigneeId(currentUserMember.id)
     setNewErrors({})
     setShowNewModal(true)
   }
@@ -114,7 +132,7 @@ export default function TasksView() {
     setEditStatus(task.status)
     setEditPriority(task.priority)
     setEditDueDate(task.dueDate || '')
-    setEditAssigneeId(task.assigneeId || state.members[0]?.id || 'm-ts')
+    setEditAssigneeId(task.assigneeId || currentUserMember.id)
     setEditErrors({})
     setCommentText('')
     setCommentError('')
@@ -613,7 +631,7 @@ export default function TasksView() {
                 value={newAssigneeId}
                 onChange={(e) => setNewAssigneeId(e.target.value)}
               >
-                {state.members.map((m) => (
+                {getProjectMembers(newProjectId).map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name} ({m.role})
                   </option>
@@ -743,7 +761,7 @@ export default function TasksView() {
                 value={editAssigneeId}
                 onChange={(e) => setEditAssigneeId(e.target.value)}
               >
-                {state.members.map((m) => (
+                {getProjectMembers(editProjectId).map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
                   </option>
@@ -803,16 +821,22 @@ export default function TasksView() {
           </div>
 
           <div className="modal-footer modal-footer-split">
-            <button
-              type="button"
-              className="btn-danger"
-              onClick={() => {
-                deleteTask(detailTask.id)
-                closeTaskDetail()
-              }}
-            >
-              <i className="fa-regular fa-trash-can"></i> Delete Task
-            </button>
+            {canDeleteTask(detailTask) ? (
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={() => {
+                  deleteTask(detailTask.id)
+                  closeTaskDetail()
+                }}
+              >
+                <i className="fa-regular fa-trash-can"></i> Delete Task
+              </button>
+            ) : (
+              <span className="permission-note">
+                <i className="fa-solid fa-lock"></i> Only Owner/Admin can delete
+              </span>
+            )}
             <div className="modal-footer-right">
               <button type="button" className="btn-secondary" onClick={closeTaskDetail}>
                 Cancel

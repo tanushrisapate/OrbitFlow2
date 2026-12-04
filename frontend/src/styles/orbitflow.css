@@ -1369,6 +1369,7 @@ button {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 12px;
+  padding-right: 38px;
   position: relative;
 }
 
@@ -1486,6 +1487,7 @@ button {
 
 .workspace-grid.list-layout .card-top {
   margin-bottom: 0;
+  padding-right: 0;
 }
 
 .workspace-grid.list-layout .workspace-card-body {
@@ -2853,3 +2855,184 @@ button {
     bottom: 14px;
   }
 }
+
+/* ==========================================
+   AUTH SCREEN & WORKSPACE RBAC STYLES
+   ========================================== */
+
+.auth-page {
+  min-height: 100vh;
+  background: radial-gradient(circle at top right, #d7f2da 0%, #f8faf8 55%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 440px;
+  background: var(--white);
+  border: 1px solid var(--border-color);
+  border-radius: 20px;
+  padding: 28px;
+  box-shadow: var(--shadow-lg);
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.auth-brand-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.3rem;
+  font-weight: 700;
+  color: var(--sidebar-green);
+}
+
+.auth-brand-logo i {
+  color: var(--primary-green);
+}
+
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: #eff4ef;
+  padding: 4px;
+  border-radius: 12px;
+  margin-bottom: 18px;
+}
+
+.auth-tab-btn {
+  border: none;
+  background: transparent;
+  padding: 9px 12px;
+  border-radius: 9px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-grey);
+  transition: all 0.16s ease;
+}
+
+.auth-tab-btn.active {
+  background: var(--white);
+  color: var(--sidebar-green);
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-alert {
+  background: #fdf0ef;
+  border: 1px solid #f2c4c0;
+  color: #a93226;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  margin-bottom: 14px;
+}
+
+.auth-hint {
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: #f3f8f4;
+  border: 1px solid #d5e8d8;
+  border-radius: 12px;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: #395240;
+}
+
+.role-badge.owner-role {
+  background: #e3f3e6;
+  color: #165e2a;
+}
+
+.role-pill-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.role-pill-sm.owner {
+  background: #e3f3e6;
+  color: #165e2a;
+}
+
+.role-pill-sm.admin {
+  background: #fef5dc;
+  color: #9c7116;
+}
+
+.role-pill-sm.member {
+  background: #eff3ef;
+  color: #546158;
+}
+
+.ws-members-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+  margin-bottom: 16px;
+}
+
+.ws-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: #fafcfa;
+}
+
+.ws-member-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ws-member-info strong {
+  display: block;
+  font-size: 0.86rem;
+  color: var(--text-dark);
+}
+
+.ws-member-info span {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--text-grey);
+}
+
+.ws-member-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.permission-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-grey);
+  background: #f2f6f2;
+  border: 1px solid var(--border-color);
+  padding: 6px 12px;
+  border-radius: 999px;
+}
+

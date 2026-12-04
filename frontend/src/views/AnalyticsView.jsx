@@ -1,14 +1,34 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { orbitApi } from '../api/orbitApi'
 import TopBar from '../components/TopBar'
 import { useOrbit } from '../context/useOrbit'
 import { isTaskOverdue } from '../data/initialData'
 
 export default function AnalyticsView() {
-  const { state } = useOrbit()
+  const { state, apiMode } = useOrbit()
   const [period, setPeriod] = useState('month')
   const [projectId, setProjectId] = useState('all')
   const [hoveredIdx, setHoveredIdx] = useState(null)
   const [renderNow] = useState(() => Date.now())
+  const [apiSummary, setApiSummary] = useState(null)
+
+  useEffect(() => {
+    if (apiMode !== 'api') return
+    const controller = new AbortController()
+    orbitApi
+      .getAnalyticsSummary(
+        {
+          period,
+          projectId: projectId === 'all' ? 'all' : projectId,
+        },
+        controller.signal,
+      )
+      .then((res) => setApiSummary(res))
+      .catch((err) => {
+        if (err?.name !== 'AbortError') setApiSummary(null)
+      })
+    return () => controller.abort()
+  }, [apiMode, period, projectId, state.tasks])
 
   const scopedTasks = useMemo(() => {
     return state.tasks.filter((t) => {
@@ -22,15 +42,21 @@ export default function AnalyticsView() {
   }, [period, projectId, renderNow, state.tasks])
 
   const summary = useMemo(() => {
-    const total = scopedTasks.length
-    const completed = scopedTasks.filter((t) => t.status === 'done').length
-    const inProgress = scopedTasks.filter(
-      (t) => t.status === 'in_progress' || t.status === 'review',
-    ).length
-    const todo = scopedTasks.filter((t) => t.status === 'todo').length
-    const pending = total - completed
-    const overdue = scopedTasks.filter(isTaskOverdue).length
-    const rate = total > 0 ? Math.round((completed / total) * 100) : 0
+    const total = apiSummary ? apiSummary.total : scopedTasks.length
+    const completed = apiSummary
+      ? apiSummary.completed
+      : scopedTasks.filter((t) => t.status === 'done').length
+    const inProgress = apiSummary
+      ? apiSummary.inProgress
+      : scopedTasks.filter((t) => t.status === 'in_progress' || t.status === 'review').length
+    const todo = apiSummary ? apiSummary.todo : scopedTasks.filter((t) => t.status === 'todo').length
+    const pending = apiSummary ? apiSummary.pending : total - completed
+    const overdue = apiSummary ? apiSummary.overdue : scopedTasks.filter(isTaskOverdue).length
+    const rate = apiSummary
+      ? apiSummary.completionRate
+      : total > 0
+        ? Math.round((completed / total) * 100)
+        : 0
 
     const completedDeg = total > 0 ? (completed / total) * 360 : 0
     const progressDeg = total > 0 ? (inProgress / total) * 360 : 0
@@ -49,11 +75,12 @@ export default function AnalyticsView() {
               completedDeg + progressDeg
             }deg, #d9ddda ${completedDeg + progressDeg}deg 360deg)`,
     }
-  }, [scopedTasks])
+  }, [apiSummary, scopedTasks])
 
   const trendSeries = useMemo(() => {
-    const labels =
-      period === 'week'
+    const labels = apiSummary?.trend?.length
+      ? apiSummary.trend.map((p) => p.label)
+      : period === 'week'
         ? ['Day 1', 'Day 2', 'Day 3', 'Day 4']
         : period === 'year'
           ? ['Q1', 'Q2', 'Q3', 'Q4']
@@ -61,9 +88,9 @@ export default function AnalyticsView() {
 
     const baseDone = summary.completed
     const weights = period === 'week' ? [0.2, 0.45, 0.7, 1] : [0.3, 0.55, 0.75, 1]
-    const values = weights.map((w, i) =>
-      Math.max(i === 0 ? 1 : 0, Math.round(baseDone * w)),
-    )
+    const values = apiSummary?.trend?.length
+      ? apiSummary.trend.map((p) => p.value)
+      : weights.map((w, i) => Math.max(i === 0 ? 1 : 0, Math.round(baseDone * w)))
     const maxVal = Math.max(10, ...values)
     const xCoords = [35, 185, 335, 490]
     const points = values.map((val, idx) => {
@@ -74,7 +101,7 @@ export default function AnalyticsView() {
     const linePath = points.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${p.x} ${p.y}`).join(' ')
     const areaPath = `${linePath} L${points[points.length - 1].x} 218 L${points[0].x} 218 Z`
     return { points, linePath, areaPath, maxVal }
-  }, [period, summary.completed])
+  }, [apiSummary, period, summary.completed])
 
   const memberWorkload = useMemo(() => {
     return state.members

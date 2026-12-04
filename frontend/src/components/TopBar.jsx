@@ -4,9 +4,12 @@ import { useOrbit } from '../context/useOrbit'
 export default function TopBar({ title, subtitle, rightSlot = null }) {
   const {
     state,
+    apiMode,
+    authUser,
     currentUserMember,
     setActiveTab,
     setShowLanding,
+    logoutUser,
     setSelectedProjectFilter,
     markAllNotificationsRead,
     markNotificationRead,
@@ -110,7 +113,9 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
             <div className="popover-header">
               <div>
                 <h4>{currentUserMember.name}</h4>
-                <span className="popover-meta">{state.settings.userRole}</span>
+                <span className="popover-meta">
+                  {authUser?.email || currentUserMember.email || state.settings.userRole}
+                </span>
               </div>
             </div>
             <button
@@ -135,6 +140,19 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
               <i className="fa-solid fa-arrow-up-right-from-square"></i>
               <span>View Landing Page</span>
             </button>
+            {apiMode === 'api' && (
+              <button
+                type="button"
+                className="popover-item danger"
+                onClick={() => {
+                  setOpenMenu(null)
+                  logoutUser()
+                }}
+              >
+                <i className="fa-solid fa-right-from-bracket"></i>
+                <span>Sign Out</span>
+              </button>
+            )}
           </div>
         )}
       </div>

@@ -7,7 +7,22 @@ import { AVATAR_PALETTES } from '../data/initialData'
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function MembersView() {
-  const { state, addMember, updateMember, removeMember } = useOrbit()
+  const {
+    state,
+    currentUserMember,
+    canManageWorkspace,
+    canManageAnyWorkspace,
+    isAnyWorkspaceOwner,
+    canManageTeamMember,
+    addMember,
+    updateMember,
+    removeMember,
+  } = useOrbit()
+
+  const manageableWorkspaces = useMemo(
+    () => state.workspaces.filter((ws) => canManageWorkspace(ws.id)),
+    [canManageWorkspace, state.workspaces],
+  )
 
   const [search, setSearch] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
@@ -17,7 +32,9 @@ export default function MembersView() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('Member')
-  const [workspaceIds, setWorkspaceIds] = useState(['ws-product'])
+  const [workspaceIds, setWorkspaceIds] = useState(() =>
+    manageableWorkspaces[0] ? [manageableWorkspaces[0].id] : [],
+  )
   const [formErrors, setFormErrors] = useState({})
 
   useEffect(() => {
@@ -61,7 +78,7 @@ export default function MembersView() {
     setName('')
     setEmail('')
     setRole('Member')
-    setWorkspaceIds(state.workspaces[0] ? [state.workspaces[0].id] : [])
+    setWorkspaceIds(manageableWorkspaces[0] ? [manageableWorkspaces[0].id] : [])
     setFormErrors({})
     setModalMode({ type: 'create' })
   }
@@ -126,10 +143,16 @@ export default function MembersView() {
         title="Members"
         subtitle={`Manage your ${state.members.length} team collaborators across Orbit Flow workspaces.`}
         rightSlot={
-          <button type="button" className="btn-primary" onClick={openAddModal}>
-            <i className="fa-solid fa-plus"></i>
-            Add Member
-          </button>
+          canManageAnyWorkspace ? (
+            <button type="button" className="btn-primary" onClick={openAddModal}>
+              <i className="fa-solid fa-plus"></i>
+              Add Member
+            </button>
+          ) : (
+            <span className="permission-note">
+              <i className="fa-solid fa-lock"></i> Member view-only
+            </span>
+          )
         }
       />
 
@@ -174,9 +197,11 @@ export default function MembersView() {
                 Clear Filters
               </button>
             )}
-            <button type="button" className="btn-primary" onClick={openAddModal}>
-              <i className="fa-solid fa-plus"></i> Add Member
-            </button>
+            {canManageAnyWorkspace && (
+              <button type="button" className="btn-primary" onClick={openAddModal}>
+                <i className="fa-solid fa-plus"></i> Add Member
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -213,21 +238,31 @@ export default function MembersView() {
                       </div>
                     </td>
                     <td>
-                      <button
-                        type="button"
-                        className={`role-badge ${
-                          member.role === 'Admin' ? 'admin-role' : 'member-role'
-                        }`}
-                        style={{ border: 'none' }}
-                        title="Click to toggle role"
-                        onClick={() =>
-                          updateMember(member.id, {
-                            role: member.role === 'Admin' ? 'Member' : 'Admin',
-                          })
-                        }
-                      >
-                        {member.role}
-                      </button>
+                      {canManageTeamMember(member.id) ? (
+                        <button
+                          type="button"
+                          className={`role-badge ${
+                            member.role === 'Admin' ? 'admin-role' : 'member-role'
+                          }`}
+                          style={{ border: 'none' }}
+                          title="Click to toggle role"
+                          onClick={() =>
+                            updateMember(member.id, {
+                              role: member.role === 'Admin' ? 'Member' : 'Admin',
+                            })
+                          }
+                        >
+                          {member.role}
+                        </button>
+                      ) : (
+                        <span
+                          className={`role-badge ${
+                            member.role === 'Admin' ? 'admin-role' : 'member-role'
+                          }`}
+                        >
+                          {member.role}
+                        </span>
+                      )}
                     </td>
                     <td style={{ fontWeight: 600 }}>{member.projectCount}</td>
                     <td style={{ fontWeight: 600 }}>{member.taskCount}</td>
@@ -235,56 +270,63 @@ export default function MembersView() {
                       className="action-cell"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <button
-                        type="button"
-                        className="more-btn"
-                        aria-label={`Actions for ${member.name}`}
-                        onClick={() =>
-                          setOpenMenuId((prev) => (prev === member.id ? null : member.id))
-                        }
-                      >
-                        <i className="fa-solid fa-ellipsis-vertical"></i>
-                      </button>
+                      {canManageTeamMember(member.id) ? (
+                        <>
+                          <button
+                            type="button"
+                            className="more-btn"
+                            aria-label={`Actions for ${member.name}`}
+                            onClick={() =>
+                              setOpenMenuId((prev) => (prev === member.id ? null : member.id))
+                            }
+                          >
+                            <i className="fa-solid fa-ellipsis-vertical"></i>
+                          </button>
 
-                      {openMenuId === member.id && (
-                        <div className="popover-menu compact" style={{ right: 16 }}>
-                          <button
-                            type="button"
-                            className="popover-item"
-                            onClick={() => openEditModal(member)}
-                          >
-                            <i className="fa-regular fa-pen-to-square"></i>
-                            <span>Edit Details</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="popover-item"
-                            onClick={() => {
-                              updateMember(member.id, {
-                                role: member.role === 'Admin' ? 'Member' : 'Admin',
-                              })
-                              setOpenMenuId(null)
-                            }}
-                          >
-                            <i className="fa-solid fa-user-shield"></i>
-                            <span>
-                              Make {member.role === 'Admin' ? 'Member' : 'Admin'}
-                            </span>
-                          </button>
-                          {member.id !== 'm-ts' && (
-                            <button
-                              type="button"
-                              className="popover-item danger"
-                              onClick={() => {
-                                setOpenMenuId(null)
-                                removeMember(member.id)
-                              }}
-                            >
-                              <i className="fa-regular fa-trash-can"></i>
-                              <span>Remove Member</span>
-                            </button>
+                          {openMenuId === member.id && (
+                            <div className="popover-menu compact" style={{ right: 16 }}>
+                              <button
+                                type="button"
+                                className="popover-item"
+                                onClick={() => openEditModal(member)}
+                              >
+                                <i className="fa-regular fa-pen-to-square"></i>
+                                <span>Edit Details</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="popover-item"
+                                onClick={() => {
+                                  updateMember(member.id, {
+                                    role: member.role === 'Admin' ? 'Member' : 'Admin',
+                                  })
+                                  setOpenMenuId(null)
+                                }}
+                              >
+                                <i className="fa-solid fa-user-shield"></i>
+                                <span>
+                                  Make {member.role === 'Admin' ? 'Member' : 'Admin'}
+                                </span>
+                              </button>
+                              {!isAnyWorkspaceOwner(member.id) &&
+                                member.id !== currentUserMember.id && (
+                                  <button
+                                    type="button"
+                                    className="popover-item danger"
+                                    onClick={() => {
+                                      setOpenMenuId(null)
+                                      removeMember(member.id)
+                                    }}
+                                  >
+                                    <i className="fa-regular fa-trash-can"></i>
+                                    <span>Remove Member</span>
+                                  </button>
+                                )}
+                            </div>
                           )}
-                        </div>
+                        </>
+                      ) : (
+                        <span style={{ fontSize: '0.78rem', color: '#8a948c' }}>—</span>
                       )}
                     </td>
                   </tr>
@@ -352,7 +394,7 @@ export default function MembersView() {
               <div className="form-group">
                 <label>Assign to Workspaces</label>
                 <div className="chip-picker">
-                  {state.workspaces.map((ws) => (
+                  {manageableWorkspaces.map((ws) => (
                     <button
                       key={ws.id}
                       type="button"

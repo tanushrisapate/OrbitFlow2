@@ -2,12 +2,22 @@ import { useState } from 'react'
 import { useOrbit } from '../context/useOrbit'
 
 export default function LandingPage() {
-  const { state, stats, enterApp, moveTask } = useOrbit()
+  const {
+    state,
+    stats,
+    apiMode,
+    authStatus,
+    authUser,
+    enterApp,
+    logoutUser,
+    moveTask,
+  } = useOrbit()
   const [previewTab, setPreviewTab] = useState('tasks')
   const [activeNav, setActiveNav] = useState('home')
 
-  const sampleTasks = state.tasks.slice(0, 4)
-  const sampleWorkspaces = state.workspaces.slice(0, 3)
+  const isSignedIn = apiMode === 'offline' || authStatus === 'authenticated'
+  const sampleTasks = isSignedIn ? state.tasks.slice(0, 4) : []
+  const sampleWorkspaces = isSignedIn ? state.workspaces.slice(0, 3) : []
 
   const scrollToSection = (id, navId) => {
     setActiveNav(navId)
@@ -58,13 +68,33 @@ export default function LandingPage() {
             </li>
           </ul>
 
-          <button
-            type="button"
-            className="landing-nav-cta"
-            onClick={() => enterApp('dashboard')}
-          >
-            Get Started <i className="fa-solid fa-arrow-right"></i>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {apiMode === 'api' && authStatus === 'authenticated' && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={logoutUser}
+              >
+                Sign Out
+              </button>
+            )}
+            <button
+              type="button"
+              className="landing-nav-cta"
+              onClick={() =>
+                enterApp('dashboard', {
+                  authTab: isSignedIn ? 'login' : 'login',
+                })
+              }
+            >
+              {authStatus === 'authenticated' && authUser
+                ? `Open App (${authUser.fullName.split(' ')[0]})`
+                : apiMode === 'api'
+                  ? 'Sign In'
+                  : 'Get Started'}{' '}
+              <i className="fa-solid fa-arrow-right"></i>
+            </button>
+          </div>
         </nav>
       </header>
 

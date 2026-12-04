@@ -12,6 +12,9 @@ import {
 export default function ProjectsView() {
   const {
     state,
+    currentUserMember,
+    canManageWorkspace,
+    canManageAnyWorkspace,
     setActiveTab,
     selectedWorkspaceFilter,
     setSelectedWorkspaceFilter,
@@ -20,6 +23,16 @@ export default function ProjectsView() {
     updateProject,
     deleteProject,
   } = useOrbit()
+
+  const manageableWorkspaces = useMemo(
+    () => state.workspaces.filter((ws) => canManageWorkspace(ws.id)),
+    [canManageWorkspace, state.workspaces],
+  )
+
+  const canCreateInCurrentFilter =
+    selectedWorkspaceFilter !== 'all'
+      ? canManageWorkspace(selectedWorkspaceFilter)
+      : canManageAnyWorkspace
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
@@ -30,10 +43,10 @@ export default function ProjectsView() {
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [workspaceId, setWorkspaceId] = useState(state.workspaces[0]?.id || '')
+  const [workspaceId, setWorkspaceId] = useState(manageableWorkspaces[0]?.id || '')
   const [dueDate, setDueDate] = useState(() => getOffsetIsoDate(14))
   const [symbolIdx, setSymbolIdx] = useState(0)
-  const [memberIds, setMemberIds] = useState(['m-ts'])
+  const [memberIds, setMemberIds] = useState(() => [currentUserMember.id])
   const [formErrors, setFormErrors] = useState({})
 
   useEffect(() => {
@@ -117,16 +130,16 @@ export default function ProjectsView() {
   }, [enrichedProjects, search, selectedWorkspaceFilter, sortBy, statusFilter])
 
   const openCreateModal = () => {
+    const defaultWs =
+      selectedWorkspaceFilter !== 'all' && canManageWorkspace(selectedWorkspaceFilter)
+        ? selectedWorkspaceFilter
+        : manageableWorkspaces[0]?.id || ''
     setName('')
     setDescription('')
-    setWorkspaceId(
-      selectedWorkspaceFilter !== 'all'
-        ? selectedWorkspaceFilter
-        : state.workspaces[0]?.id || '',
-    )
+    setWorkspaceId(defaultWs)
     setDueDate(getOffsetIsoDate(14))
     setSymbolIdx(0)
-    setMemberIds(state.members.slice(0, 3).map((m) => m.id))
+    setMemberIds([currentUserMember.id])
     setFormErrors({})
     setModalMode({ type: 'create' })
   }
@@ -194,10 +207,16 @@ export default function ProjectsView() {
         title="Projects"
         subtitle="Plan, track, and click any project to jump straight into its tasks."
         rightSlot={
-          <button type="button" className="btn-primary" onClick={openCreateModal}>
-            <i className="fa-solid fa-plus"></i>
-            New Project
-          </button>
+          canCreateInCurrentFilter ? (
+            <button type="button" className="btn-primary" onClick={openCreateModal}>
+              <i className="fa-solid fa-plus"></i>
+              New Project
+            </button>
+          ) : (
+            <span className="permission-note">
+              <i className="fa-solid fa-lock"></i> Member view-only
+            </span>
+          )
         }
       />
 
@@ -281,11 +300,11 @@ export default function ProjectsView() {
               >
                 <i className="fa-solid fa-table-cells-large"></i> Go to Workspaces
               </button>
-            ) : (
+            ) : canCreateInCurrentFilter ? (
               <button type="button" className="btn-primary" onClick={openCreateModal}>
                 <i className="fa-solid fa-plus"></i> New Project
               </button>
-            )}
+            ) : null}
           </div>
         </div>
       ) : (
@@ -378,25 +397,29 @@ export default function ProjectsView() {
                         <i className="fa-regular fa-square-check"></i>
                         <span>View Tasks</span>
                       </button>
-                      <button
-                        type="button"
-                        className="popover-item"
-                        onClick={() => openEditModal(project)}
-                      >
-                        <i className="fa-regular fa-pen-to-square"></i>
-                        <span>Edit Project</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="popover-item danger"
-                        onClick={() => {
-                          setOpenMenuId(null)
-                          setConfirmDeleteProject(project)
-                        }}
-                      >
-                        <i className="fa-regular fa-trash-can"></i>
-                        <span>Delete Project</span>
-                      </button>
+                      {canManageWorkspace(project.workspaceId) && (
+                        <>
+                          <button
+                            type="button"
+                            className="popover-item"
+                            onClick={() => openEditModal(project)}
+                          >
+                            <i className="fa-regular fa-pen-to-square"></i>
+                            <span>Edit Project</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="popover-item danger"
+                            onClick={() => {
+                              setOpenMenuId(null)
+                              setConfirmDeleteProject(project)
+                            }}
+                          >
+                            <i className="fa-regular fa-trash-can"></i>
+                            <span>Delete Project</span>
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -447,7 +470,7 @@ export default function ProjectsView() {
                   id="proj-ws"
                   className={`form-select ${formErrors.workspaceId ? 'input-error' : ''}`}
                   value={workspaceId}
-                  disabled={state.workspaces.length === 0}
+                  disabled={manageableWorkspaces.length === 0}
                   onChange={(e) => {
                     setWorkspaceId(e.target.value)
                     if (formErrors.workspaceId) {
@@ -455,10 +478,10 @@ export default function ProjectsView() {
                     }
                   }}
                 >
-                  {state.workspaces.length === 0 ? (
-                    <option value="">No workspaces available</option>
+                  {manageableWorkspaces.length === 0 ? (
+                    <option value="">No manageable workspaces</option>
                   ) : (
-                    state.workspaces.map((ws) => (
+                    manageableWorkspaces.map((ws) => (
                       <option key={ws.id} value={ws.id}>
                         {ws.name}
                       </option>
@@ -499,7 +522,12 @@ export default function ProjectsView() {
             <div className="form-group">
               <label>Team Members</label>
               <div className="chip-picker">
-                {state.members.map((m) => (
+                {(workspaceMap[workspaceId]?.memberIds?.length
+                  ? workspaceMap[workspaceId].memberIds
+                      .map((id) => memberMap[id])
+                      .filter(Boolean)
+                  : state.members
+                ).map((m) => (
                   <button
                     key={m.id}
                     type="button"

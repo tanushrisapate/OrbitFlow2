@@ -1,3 +1,4 @@
+import AuthScreen from './components/AuthScreen'
 import LandingPage from './components/LandingPage'
 import Sidebar from './components/Sidebar'
 import ToastContainer from './components/ToastContainer'
@@ -13,7 +14,7 @@ import TasksView from './views/TasksView'
 import WorkspacesView from './views/WorkspacesView'
 
 function OrbitFlowShell() {
-  const { showLanding, activeTab } = useOrbit()
+  const { showLanding, activeTab, apiMode, authStatus } = useOrbit()
 
   const renderActiveView = () => {
     switch (activeTab) {
@@ -38,16 +39,37 @@ function OrbitFlowShell() {
     }
   }
 
+  let body
+  if (showLanding) {
+    body = <LandingPage />
+  } else if (apiMode === 'api' && authStatus === 'checking') {
+    body = (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: 'center' }}>
+          <span className="auth-brand-logo" style={{ justifyContent: 'center' }}>
+            <i className="fa-solid fa-circle-nodes"></i>
+            <span>Orbit Flow</span>
+          </span>
+          <p style={{ marginTop: 12, color: '#6b746d', fontSize: '0.9rem' }}>
+            Checking your session...
+          </p>
+        </div>
+      </div>
+    )
+  } else if (apiMode === 'api' && authStatus !== 'authenticated') {
+    body = <AuthScreen />
+  } else {
+    body = (
+      <div className="dashboard">
+        <Sidebar />
+        <main className="main-content">{renderActiveView()}</main>
+      </div>
+    )
+  }
+
   return (
     <>
-      {showLanding ? (
-        <LandingPage />
-      ) : (
-        <div className="dashboard">
-          <Sidebar />
-          <main className="main-content">{renderActiveView()}</main>
-        </div>
-      )}
+      {body}
       <ToastContainer />
     </>
   )

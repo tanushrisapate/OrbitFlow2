@@ -7,6 +7,15 @@ import { AVATAR_PALETTES, WORKSPACE_THEMES } from '../data/initialData'
 export default function WorkspacesView() {
   const {
     state,
+    apiMode,
+    currentUserMember,
+    getWorkspaceRole,
+    canManageWorkspace,
+    canDeleteWorkspace,
+    refreshWorkspaceMembers,
+    inviteWorkspaceMember,
+    updateWorkspaceMemberRole,
+    removeWorkspaceMember,
     addWorkspace,
     updateWorkspace,
     deleteWorkspace,
@@ -17,12 +26,16 @@ export default function WorkspacesView() {
   const [viewMode, setViewMode] = useState('grid')
   const [openMenuId, setOpenMenuId] = useState(null)
   const [modalMode, setModalMode] = useState(null) // null | { type: 'create' } | { type: 'edit', workspace }
+  const [membersModalWsId, setMembersModalWsId] = useState(null)
+  const [inviteMemberId, setInviteMemberId] = useState('')
+  const [inviteRole, setInviteRole] = useState('Member')
+  const [memberActionBusy, setMemberActionBusy] = useState(false)
   const [confirmDeleteWs, setConfirmDeleteWs] = useState(null)
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [themeId, setThemeId] = useState('product')
-  const [selectedMemberIds, setSelectedMemberIds] = useState(['m-ts'])
+  const [selectedMemberIds, setSelectedMemberIds] = useState(() => [currentUserMember.id])
   const [formError, setFormError] = useState('')
 
   useEffect(() => {
@@ -58,6 +71,34 @@ export default function WorkspacesView() {
     )
   }, [search, state.workspaces])
 
+  const membersModalWs = useMemo(
+    () => state.workspaces.find((w) => w.id === membersModalWsId) || null,
+    [membersModalWsId, state.workspaces],
+  )
+
+  const activeRoster = useMemo(() => {
+    if (!membersModalWs) return []
+    const fromApi = state.workspaceMembersByWsId?.[membersModalWs.id]
+    if (fromApi && fromApi.length > 0) return fromApi
+    return (membersModalWs.memberIds || [])
+      .map((id) => memberMap[id])
+      .filter(Boolean)
+      .map((m) => ({
+        workspaceId: membersModalWs.id,
+        memberId: m.id,
+        role: membersModalWs.ownerId === m.id ? 'Owner' : m.role || 'Member',
+        name: m.name,
+        initials: m.initials,
+        email: m.email,
+        paletteIndex: m.paletteIndex,
+      }))
+  }, [memberMap, membersModalWs, state.workspaceMembersByWsId])
+
+  const invitableMembers = useMemo(() => {
+    const existingIds = new Set(activeRoster.map((m) => m.memberId))
+    return state.members.filter((m) => !existingIds.has(m.id))
+  }, [activeRoster, state.members])
+
   const getWorkspaceCounts = (wsId) => {
     const wsProjects = state.projects.filter((p) => p.workspaceId === wsId)
     const wsProjectIds = new Set(wsProjects.map((p) => p.id))
@@ -69,7 +110,7 @@ export default function WorkspacesView() {
     setName('')
     setDescription('')
     setThemeId('product')
-    setSelectedMemberIds(state.members.slice(0, 3).map((m) => m.id))
+    setSelectedMemberIds([currentUserMember.id])
     setFormError('')
     setModalMode({ type: 'create' })
   }
@@ -78,13 +119,26 @@ export default function WorkspacesView() {
     setName(ws.name)
     setDescription(ws.description || '')
     setThemeId(ws.themeId || 'product')
-    setSelectedMemberIds(ws.memberIds || [])
+    setSelectedMemberIds(ws.memberIds || [currentUserMember.id])
     setFormError('')
     setModalMode({ type: 'edit', workspace: ws })
     setOpenMenuId(null)
   }
 
+  const openMembersModal = (ws) => {
+    setOpenMenuId(null)
+    setInviteMemberId('')
+    setInviteRole('Member')
+    setMembersModalWsId(ws.id)
+    if (apiMode === 'api') {
+      refreshWorkspaceMembers(ws.id)
+    }
+  }
+
   const toggleMember = (id) => {
+    if (modalMode?.type === 'edit' && modalMode.workspace.ownerId === id) {
+      return
+    }
     setSelectedMemberIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     )
@@ -114,7 +168,26 @@ export default function WorkspacesView() {
     setModalMode(null)
   }
 
+  const handleInviteSubmit = async (e) => {
+    e.preventDefault()
+    if (!membersModalWs || !inviteMemberId) return
+    setMemberActionBusy(true)
+    try {
+      await inviteWorkspaceMember(membersModalWs.id, {
+        memberId: inviteMemberId,
+        role: inviteRole,
+      })
+      setInviteMemberId('')
+      setInviteRole('Member')
+    } catch {
+      // toast already handled in context
+    } finally {
+      setMemberActionBusy(false)
+    }
+  }
+
   const deleteTargetCounts = confirmDeleteWs ? getWorkspaceCounts(confirmDeleteWs.id) : null
+  const canManageModalWs = membersModalWs ? canManageWorkspace(membersModalWs.id) : false
 
   return (
     <div>
@@ -189,6 +262,9 @@ export default function WorkspacesView() {
             const wsMembers = (ws.memberIds || []).map((id) => memberMap[id]).filter(Boolean)
             const visibleMembers = wsMembers.slice(0, 3)
             const extraCount = wsMembers.length - visibleMembers.length
+            const myRole = getWorkspaceRole(ws.id)
+            const canEditWs = canManageWorkspace(ws.id)
+            const canDelWs = canDeleteWorkspace(ws.id)
 
             return (
               <div
@@ -203,6 +279,9 @@ export default function WorkspacesView() {
                   >
                     <i className={theme.icon}></i>
                   </div>
+                  {myRole && (
+                    <span className={`role-pill-sm ${myRole.toLowerCase()}`}>{myRole}</span>
+                  )}
                 </div>
 
                 <div className="workspace-card-body">
@@ -261,22 +340,34 @@ export default function WorkspacesView() {
                       <button
                         type="button"
                         className="popover-item"
-                        onClick={() => openEditModal(ws)}
+                        onClick={() => openMembersModal(ws)}
                       >
-                        <i className="fa-regular fa-pen-to-square"></i>
-                        <span>Edit Workspace</span>
+                        <i className="fa-solid fa-users"></i>
+                        <span>{canEditWs ? 'Manage Members' : 'View Members'}</span>
                       </button>
-                      <button
-                        type="button"
-                        className="popover-item danger"
-                        onClick={() => {
-                          setOpenMenuId(null)
-                          setConfirmDeleteWs(ws)
-                        }}
-                      >
-                        <i className="fa-regular fa-trash-can"></i>
-                        <span>Delete Workspace</span>
-                      </button>
+                      {canEditWs && (
+                        <button
+                          type="button"
+                          className="popover-item"
+                          onClick={() => openEditModal(ws)}
+                        >
+                          <i className="fa-regular fa-pen-to-square"></i>
+                          <span>Edit Workspace</span>
+                        </button>
+                      )}
+                      {canDelWs && (
+                        <button
+                          type="button"
+                          className="popover-item danger"
+                          onClick={() => {
+                            setOpenMenuId(null)
+                            setConfirmDeleteWs(ws)
+                          }}
+                        >
+                          <i className="fa-regular fa-trash-can"></i>
+                          <span>Delete Workspace</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -340,16 +431,25 @@ export default function WorkspacesView() {
             <div className="form-group">
               <label>Members</label>
               <div className="chip-picker">
-                {state.members.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`picker-chip ${selectedMemberIds.includes(m.id) ? 'selected' : ''}`}
-                    onClick={() => toggleMember(m.id)}
-                  >
-                    <span>{m.name}</span>
-                  </button>
-                ))}
+                {state.members.map((m) => {
+                  const isOwnerChip =
+                    modalMode.type === 'edit' && modalMode.workspace.ownerId === m.id
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={isOwnerChip}
+                      className={`picker-chip ${selectedMemberIds.includes(m.id) ? 'selected' : ''}`}
+                      onClick={() => toggleMember(m.id)}
+                      title={isOwnerChip ? 'Workspace owner cannot be removed' : m.name}
+                    >
+                      <span>
+                        {m.name}
+                        {isOwnerChip ? ' (Owner)' : ''}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
@@ -362,6 +462,143 @@ export default function WorkspacesView() {
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {membersModalWs && (
+        <Modal
+          title={`Members • ${membersModalWs.name}`}
+          wide
+          onClose={() => setMembersModalWsId(null)}
+        >
+          <div className="ws-members-list">
+            {activeRoster.map((entry) => {
+              const palette =
+                AVATAR_PALETTES[(entry.paletteIndex || 0) % AVATAR_PALETTES.length]
+              const isOwner = entry.role === 'Owner' || membersModalWs.ownerId === entry.memberId
+              return (
+                <div key={entry.memberId} className="ws-member-row">
+                  <div className="ws-member-info">
+                    <span
+                      className="avatar-pill"
+                      style={{ background: palette.bg, color: palette.color }}
+                    >
+                      {entry.initials}
+                    </span>
+                    <div>
+                      <strong>{entry.name}</strong>
+                      <span>{entry.email}</span>
+                    </div>
+                  </div>
+                  <div className="ws-member-actions">
+                    {isOwner ? (
+                      <span className="role-pill-sm owner">Owner</span>
+                    ) : canManageModalWs && apiMode === 'api' ? (
+                      <>
+                        <select
+                          className="select-control"
+                          aria-label={`Workspace role for ${entry.name}`}
+                          value={entry.role}
+                          onChange={(e) =>
+                            updateWorkspaceMemberRole(
+                              membersModalWs.id,
+                              entry.memberId,
+                              e.target.value,
+                            )
+                          }
+                        >
+                          <option value="Member">Member</option>
+                          <option value="Admin">Admin</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          title="Remove from workspace"
+                          onClick={() =>
+                            removeWorkspaceMember(membersModalWs.id, entry.memberId)
+                          }
+                        >
+                          <i className="fa-regular fa-trash-can"></i>
+                        </button>
+                      </>
+                    ) : (
+                      <span className={`role-pill-sm ${entry.role.toLowerCase()}`}>
+                        {entry.role}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {canManageModalWs && apiMode === 'api' && (
+            <form onSubmit={handleInviteSubmit} style={{ marginTop: 12 }}>
+              <div className="form-row-2">
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label htmlFor="ws-invite-member">Add Existing Collaborator</label>
+                  <select
+                    id="ws-invite-member"
+                    className="form-select"
+                    value={inviteMemberId}
+                    disabled={invitableMembers.length === 0 || memberActionBusy}
+                    onChange={(e) => setInviteMemberId(e.target.value)}
+                  >
+                    <option value="">
+                      {invitableMembers.length === 0
+                        ? 'All known members are already in this workspace'
+                        : 'Select a collaborator...'}
+                    </option>
+                    {invitableMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({m.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label htmlFor="ws-invite-role">Workspace Role</label>
+                  <select
+                    id="ws-invite-role"
+                    className="form-select"
+                    value={inviteRole}
+                    disabled={memberActionBusy}
+                    onChange={(e) => setInviteRole(e.target.value)}
+                  >
+                    <option value="Member">Member</option>
+                    <option value="Admin">Admin</option>
+                  </select>
+                </div>
+              </div>
+              <div className="modal-footer" style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setMembersModalWsId(null)}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={!inviteMemberId || memberActionBusy}
+                >
+                  <i className="fa-solid fa-user-plus"></i> Add to Workspace
+                </button>
+              </div>
+            </form>
+          )}
+          {(!canManageModalWs || apiMode !== 'api') && (
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setMembersModalWsId(null)}
+              >
+                Close
+              </button>
+            </div>
+          )}
         </Modal>
       )}
 
