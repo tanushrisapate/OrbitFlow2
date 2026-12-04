@@ -7,6 +7,7 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.exceptions import register_exception_handlers
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.schemas import HealthResponse
 from app.seed import seed_demo_data
 
@@ -28,13 +29,17 @@ def create_app(init_db_on_startup: bool = True) -> FastAPI:
         version="0.1.0",
         lifespan=app_lifespan,
     )
+    app.state.auth_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=settings.auth_rate_limit_max_requests,
+        window_seconds=settings.auth_rate_limit_window_seconds,
+    )
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
     )
 
     app.include_router(api_router, prefix=settings.api_v1_prefix)

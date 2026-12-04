@@ -12,12 +12,17 @@ class ProjectRepository(BaseRepository):
         self,
         *,
         workspace_id: str | None = None,
+        workspace_ids: set[str] | None = None,
         q: str | None = None,
     ) -> list[Project]:
+        if workspace_ids is not None and not workspace_ids:
+            return []
         stmt = select(Project).options(
             selectinload(Project.members),
             selectinload(Project.tasks),
         )
+        if workspace_ids is not None:
+            stmt = stmt.where(Project.workspace_id.in_(workspace_ids))
         if workspace_id:
             stmt = stmt.where(Project.workspace_id == workspace_id)
         if q and q.strip():
@@ -39,3 +44,8 @@ class ProjectRepository(BaseRepository):
 
     def list_ids_by_workspace(self, workspace_id: str) -> set[str]:
         return set(self.db.scalars(select(Project.id).where(Project.workspace_id == workspace_id)))
+
+    def list_ids_by_workspaces(self, workspace_ids: set[str]) -> set[str]:
+        if not workspace_ids:
+            return set()
+        return set(self.db.scalars(select(Project.id).where(Project.workspace_id.in_(workspace_ids))))

@@ -12,12 +12,17 @@ class TaskRepository(BaseRepository):
         self,
         *,
         project_id: str | None = None,
+        project_ids: set[str] | None = None,
         status: str | None = None,
         priority: str | None = None,
         assignee_id: str | None = None,
         q: str | None = None,
     ) -> list[Task]:
+        if project_ids is not None and not project_ids:
+            return []
         stmt = select(Task).options(selectinload(Task.comments))
+        if project_ids is not None:
+            stmt = stmt.where(Task.project_id.in_(project_ids))
         if project_id:
             stmt = stmt.where(Task.project_id == project_id)
         if status:
@@ -31,8 +36,17 @@ class TaskRepository(BaseRepository):
             stmt = stmt.where(or_(Task.title.ilike(pattern), Task.description.ilike(pattern)))
         return list(self.db.scalars(stmt))
 
-    def list_for_analytics(self, *, project_id: str | None = None) -> list[Task]:
+    def list_for_analytics(
+        self,
+        *,
+        project_id: str | None = None,
+        project_ids: set[str] | None = None,
+    ) -> list[Task]:
+        if project_ids is not None and not project_ids:
+            return []
         stmt = select(Task)
+        if project_ids is not None:
+            stmt = stmt.where(Task.project_id.in_(project_ids))
         if project_id and project_id != "all":
             stmt = stmt.where(Task.project_id == project_id)
         return list(self.db.scalars(stmt))

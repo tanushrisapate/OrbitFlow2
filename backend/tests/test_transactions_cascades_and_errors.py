@@ -4,7 +4,8 @@ from app.models import Comment, Notification, Task, Workspace
 from app.seed import seed_demo_data
 
 
-def test_relationship_fk_validation_errors(client):
+def test_relationship_fk_validation_errors(authed_client):
+    client = authed_client
     # Unknown memberIds when creating or updating a workspace -> 404
     ws_bad = client.post(
         "/api/v1/workspaces",
@@ -46,7 +47,8 @@ def test_relationship_fk_validation_errors(client):
     assert comment_bad.json() == {"detail": "Author not found."}
 
 
-def test_cascade_deletes_comments_notifications_and_member_set_null(client, db_session_factory):
+def test_cascade_deletes_comments_notifications_and_member_set_null(authed_client, db_session_factory):
+    client = authed_client
     # Create workspace -> project -> task -> comment + project notification
     ws = client.post("/api/v1/workspaces", json={"name": "Cascade Deep WS"}).json()
     proj = client.post(
@@ -96,7 +98,8 @@ def test_cascade_deletes_comments_notifications_and_member_set_null(client, db_s
         assert stored_comment.author_id is None
 
 
-def test_transaction_rollback_and_seed_idempotency(client, db_session_factory):
+def test_transaction_rollback_and_seed_idempotency(authed_client, db_session_factory):
+    client = authed_client
     # Attempting to create a workspace with valid name + invalid memberIds must not leave a partial workspace
     before_count = len(client.get("/api/v1/workspaces").json())
     res = client.post(
@@ -113,10 +116,11 @@ def test_transaction_rollback_and_seed_idempotency(client, db_session_factory):
         )
         # Re-running seed_demo_data is idempotent
         seed_demo_data(db)
-        assert len(list(db.scalars(select(Workspace)))) == before_count
+        assert len(list(db.scalars(select(Workspace)))) == 6
 
 
-def test_unknown_routes_and_demo_reset(client):
+def test_unknown_routes_and_demo_reset(authed_client, auth_headers_factory):
+    client = authed_client
     # Unknown route returns standardized 404 JSON
     missing = client.get("/api/v1/nonexistent-endpoint")
     assert missing.status_code == 404
@@ -130,6 +134,10 @@ def test_unknown_routes_and_demo_reset(client):
     assert reset_res.status_code == 200
     assert reset_res.json()["defaultView"] == "kanban"
 
+    # Re-authenticate after full demo reset
+    client.headers.update(
+        auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+    )
     workspaces = client.get("/api/v1/workspaces").json()
     assert all(w["name"] != "Temporary Before Reset" for w in workspaces)
-    assert len(workspaces) == 6
+    assert len(workspaces) == 5

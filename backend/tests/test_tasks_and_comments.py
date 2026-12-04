@@ -1,7 +1,8 @@
 from datetime import date, timedelta
 
 
-def test_task_crud_and_single_get(client):
+def test_task_crud_and_single_get(authed_client):
+    client = authed_client
     create_res = client.post(
         "/api/v1/tasks",
         json={
@@ -35,7 +36,8 @@ def test_task_crud_and_single_get(client):
     assert client.get(f"/api/v1/tasks/{task['id']}").status_code == 404
 
 
-def test_task_status_transitions_and_completed_at(client):
+def test_task_status_transitions_and_completed_at(authed_client):
+    client = authed_client
     task = client.post(
         "/api/v1/tasks",
         json={"projectId": "proj-orbitflow", "title": "Track completion timestamp"},
@@ -59,7 +61,8 @@ def test_task_status_transitions_and_completed_at(client):
     assert reopened["completedAt"] is None
 
 
-def test_task_validation_and_error_handling(client):
+def test_task_validation_and_error_handling(authed_client):
+    client = authed_client
     # Blank title -> 422 with structured errors
     blank_res = client.post(
         "/api/v1/tasks", json={"projectId": "proj-orbitflow", "title": "   "}
@@ -101,7 +104,8 @@ def test_task_validation_and_error_handling(client):
     assert client.delete("/api/v1/tasks/task-missing").status_code == 404
 
 
-def test_task_search_filtering_and_sorting(client):
+def test_task_search_filtering_and_sorting(authed_client):
+    client = authed_client
     overdue = client.get("/api/v1/tasks", params={"overdue": True}).json()
     assert len(overdue) >= 1
     assert all(t["status"] != "done" for t in overdue)
@@ -129,7 +133,8 @@ def test_task_search_filtering_and_sorting(client):
     )
 
 
-def test_task_comments_crud_and_validation(client):
+def test_task_comments_crud_and_validation(authed_client):
+    client = authed_client
     # Existing task comments
     initial = client.get("/api/v1/tasks/task-1/comments")
     assert initial.status_code == 200

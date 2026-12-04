@@ -2,6 +2,7 @@ from app.core.exceptions import NotFoundError
 from app.models import Activity, Member
 from app.repositories import ActivityRepository, MemberRepository, NotificationRepository
 from app.seed import DEFAULT_OWNER_ID, make_id
+from app.services.authorization_service import AuthorizationService
 
 
 class ActivityService:
@@ -12,10 +13,12 @@ class ActivityService:
         activity_repo: ActivityRepository,
         member_repo: MemberRepository,
         notification_repo: NotificationRepository,
+        authz: AuthorizationService | None = None,
     ) -> None:
         self.activity_repo = activity_repo
         self.member_repo = member_repo
         self.notification_repo = notification_repo
+        self.authz = authz
 
     def list_activities(
         self,
@@ -23,10 +26,22 @@ class ActivityService:
         project_id: str | None = None,
         activity_type: str | None = None,
         q: str | None = None,
+        actor_member_id: str | None = None,
     ) -> list[Activity]:
         """List chronological activity feed with optional project, type, and text filters."""
+        project_ids: set[str] | None = None
+        actor_ids: set[str] | None = None
+        if actor_member_id is not None and self.authz is not None:
+            if project_id is not None:
+                self.authz.require_project_access(project_id, actor_member_id)
+            else:
+                project_ids = self.authz.get_accessible_project_ids(actor_member_id)
+                actor_ids = self.authz.get_accessible_member_ids(actor_member_id)
+
         return self.activity_repo.list_all(
             project_id=project_id,
+            project_ids=project_ids,
+            actor_ids=actor_ids,
             activity_type=activity_type,
             q=q,
         )

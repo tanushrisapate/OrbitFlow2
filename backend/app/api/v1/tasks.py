@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Query, Response, status
 
-from app.core.dependencies import get_task_service
+from app.core.dependencies import get_current_member_id, get_task_service
 from app.models import Comment, Task
 from app.schemas import (
     CommentCreate,
@@ -26,6 +26,7 @@ def list_tasks(
     q: str | None = Query(default=None),
     sort_by: TaskSortBy = Query(default="recent", alias="sortBy"),
     sort_order: SortOrder = Query(default="desc", alias="sortOrder"),
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> list[Task]:
     return service.list_tasks(
@@ -37,55 +38,62 @@ def list_tasks(
         q=q,
         sort_by=sort_by,
         sort_order=sort_order,
+        actor_member_id=actor_member_id,
     )
 
 
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
 def create_task(
     payload: TaskCreate,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> Task:
-    return service.create_task(payload)
+    return service.create_task(payload, actor_member_id=actor_member_id)
 
 
 @router.get("/{task_id}", response_model=TaskResponse)
 def get_task(
     task_id: str,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> Task:
-    return service.get_task(task_id)
+    return service.get_task(task_id, actor_member_id=actor_member_id)
 
 
 @router.patch("/{task_id}", response_model=TaskResponse)
 def update_task(
     task_id: str,
     payload: TaskUpdate,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> Task:
-    return service.update_task(task_id, payload)
+    return service.update_task(task_id, payload, actor_member_id=actor_member_id)
 
 
 @router.delete("/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(
     task_id: str,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> Response:
-    service.delete_task(task_id)
+    service.delete_task(task_id, actor_member_id=actor_member_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{task_id}/comments", response_model=list[CommentOut])
 def list_comments(
     task_id: str,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> list[Comment]:
-    return service.list_task_comments(task_id)
+    return service.list_task_comments(task_id, actor_member_id=actor_member_id)
 
 
 @router.post("/{task_id}/comments", response_model=CommentOut, status_code=status.HTTP_201_CREATED)
 def add_comment(
     task_id: str,
     payload: CommentCreate,
+    actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> Comment:
-    return service.add_task_comment(task_id, payload)
+    return service.add_task_comment(task_id, payload, actor_member_id=actor_member_id)

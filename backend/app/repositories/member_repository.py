@@ -7,8 +7,18 @@ from app.repositories.base import BaseRepository
 class MemberRepository(BaseRepository):
     """Data-access operations for Member records."""
 
-    def list_all(self, *, role: str | None = None, q: str | None = None) -> list[Member]:
+    def list_all(
+        self,
+        *,
+        role: str | None = None,
+        q: str | None = None,
+        member_ids: set[str] | None = None,
+    ) -> list[Member]:
+        if member_ids is not None and not member_ids:
+            return []
         stmt = select(Member)
+        if member_ids is not None:
+            stmt = stmt.where(Member.id.in_(member_ids))
         if role:
             stmt = stmt.where(Member.role == role)
         if q and q.strip():

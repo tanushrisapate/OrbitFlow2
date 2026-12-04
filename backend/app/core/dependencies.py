@@ -1,20 +1,27 @@
-from fastapi import Depends
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.exceptions import ForbiddenError, UnauthorizedError
+from app.models import User
 from app.repositories import (
     ActivityRepository,
     CommentRepository,
     MemberRepository,
     NotificationRepository,
     ProjectRepository,
+    RefreshTokenRepository,
     SettingsRepository,
     TaskRepository,
+    UserRepository,
     WorkspaceRepository,
 )
 from app.services import (
     ActivityService,
     AnalyticsService,
+    AuthService,
+    AuthorizationService,
     MemberService,
     NotificationService,
     ProjectService,
@@ -22,6 +29,8 @@ from app.services import (
     TaskService,
     WorkspaceService,
 )
+
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 # --- Repository providers ---
@@ -57,29 +66,50 @@ def get_settings_repository(db: Session = Depends(get_db)) -> SettingsRepository
     return SettingsRepository(db)
 
 
+def get_user_repository(db: Session = Depends(get_db)) -> UserRepository:
+    return UserRepository(db)
+
+
+def get_refresh_token_repository(db: Session = Depends(get_db)) -> RefreshTokenRepository:
+    return RefreshTokenRepository(db)
+
+
 # --- Service providers ---
+def get_authorization_service(
+    workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
+    project_repo: ProjectRepository = Depends(get_project_repository),
+    task_repo: TaskRepository = Depends(get_task_repository),
+    member_repo: MemberRepository = Depends(get_member_repository),
+) -> AuthorizationService:
+    return AuthorizationService(workspace_repo, project_repo, task_repo, member_repo)
+
+
 def get_activity_service(
     activity_repo: ActivityRepository = Depends(get_activity_repository),
     member_repo: MemberRepository = Depends(get_member_repository),
     notification_repo: NotificationRepository = Depends(get_notification_repository),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> ActivityService:
-    return ActivityService(activity_repo, member_repo, notification_repo)
+    return ActivityService(activity_repo, member_repo, notification_repo, authz)
 
 
 def get_workspace_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     project_repo: ProjectRepository = Depends(get_project_repository),
     activity_service: ActivityService = Depends(get_activity_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+    member_repo: MemberRepository = Depends(get_member_repository),
 ) -> WorkspaceService:
-    return WorkspaceService(workspace_repo, project_repo, activity_service)
+    return WorkspaceService(workspace_repo, project_repo, activity_service, authz, member_repo)
 
 
 def get_project_service(
     project_repo: ProjectRepository = Depends(get_project_repository),
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     activity_service: ActivityService = Depends(get_activity_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> ProjectService:
-    return ProjectService(project_repo, workspace_repo, activity_service)
+    return ProjectService(project_repo, workspace_repo, activity_service, authz)
 
 
 def get_task_service(
@@ -88,8 +118,11 @@ def get_task_service(
     member_repo: MemberRepository = Depends(get_member_repository),
     comment_repo: CommentRepository = Depends(get_comment_repository),
     activity_service: ActivityService = Depends(get_activity_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> TaskService:
-    return TaskService(task_repo, project_repo, member_repo, comment_repo, activity_service)
+    return TaskService(
+        task_repo, project_repo, member_repo, comment_repo, activity_service, authz
+    )
 
 
 def get_member_service(
@@ -97,20 +130,23 @@ def get_member_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     task_repo: TaskRepository = Depends(get_task_repository),
     activity_service: ActivityService = Depends(get_activity_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> MemberService:
-    return MemberService(member_repo, workspace_repo, task_repo, activity_service)
+    return MemberService(member_repo, workspace_repo, task_repo, activity_service, authz)
 
 
 def get_analytics_service(
     task_repo: TaskRepository = Depends(get_task_repository),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> AnalyticsService:
-    return AnalyticsService(task_repo)
+    return AnalyticsService(task_repo, authz)
 
 
 def get_notification_service(
     notification_repo: NotificationRepository = Depends(get_notification_repository),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> NotificationService:
-    return NotificationService(notification_repo)
+    return NotificationService(notification_repo, authz)
 
 
 def get_settings_service(
@@ -118,3 +154,50 @@ def get_settings_service(
     member_repo: MemberRepository = Depends(get_member_repository),
 ) -> SettingsService:
     return SettingsService(settings_repo, member_repo)
+
+
+def get_auth_service(
+    user_repo: UserRepository = Depends(get_user_repository),
+    refresh_token_repo: RefreshTokenRepository = Depends(get_refresh_token_repository),
+    member_repo: MemberRepository = Depends(get_member_repository),
+    activity_service: ActivityService = Depends(get_activity_service),
+) -> AuthService:
+    return AuthService(user_repo, refresh_token_repo, member_repo, activity_service)
+
+
+# --- Authentication dependencies ---
+def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> User:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise UnauthorizedError("Authentication credentials were not provided.")
+    return auth_service.get_user_from_access_token(credentials.credentials)
+
+
+def get_current_member_id(
+    current_user: User = Depends(get_current_user),
+) -> str:
+    if not current_user.member_id:
+        raise ForbiddenError("User account is not linked to a team member profile.")
+    return current_user.member_id
+
+
+def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    auth_service: AuthService = Depends(get_auth_service),
+) -> User | None:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return None
+    return auth_service.get_user_from_access_token(credentials.credentials)
+
+
+def rate_limit_auth(scope: str):
+    """Return a FastAPI dependency enforcing auth endpoint rate limiting."""
+
+    def _dependency(request: Request) -> None:
+        limiter = getattr(request.app.state, "auth_rate_limiter", None)
+        if limiter is not None:
+            limiter.check(request, scope)
+
+    return _dependency

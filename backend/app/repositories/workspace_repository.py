@@ -1,7 +1,7 @@
 from sqlalchemy import asc, desc, or_, select
 from sqlalchemy.orm import selectinload
 
-from app.models import Workspace
+from app.models import Workspace, WorkspaceMember
 from app.repositories.base import BaseRepository
 
 
@@ -14,8 +14,16 @@ class WorkspaceRepository(BaseRepository):
         q: str | None = None,
         sort_by: str = "recent",
         sort_order: str = "desc",
+        member_id: str | None = None,
     ) -> list[Workspace]:
-        stmt = select(Workspace).options(selectinload(Workspace.members))
+        stmt = select(Workspace).options(
+            selectinload(Workspace.memberships),
+            selectinload(Workspace.members),
+        )
+        if member_id is not None:
+            stmt = stmt.where(
+                Workspace.memberships.any(WorkspaceMember.member_id == member_id)
+            )
         if q and q.strip():
             pattern = f"%{q.strip()}%"
             stmt = stmt.where(
@@ -32,7 +40,10 @@ class WorkspaceRepository(BaseRepository):
             return self.db.get(Workspace, workspace_id)
         stmt = (
             select(Workspace)
-            .options(selectinload(Workspace.members))
+            .options(
+                selectinload(Workspace.memberships),
+                selectinload(Workspace.members),
+            )
             .where(Workspace.id == workspace_id)
         )
         return self.db.scalar(stmt)
@@ -42,5 +53,43 @@ class WorkspaceRepository(BaseRepository):
             return []
         stmt = select(Workspace).where(Workspace.id.in_(workspace_ids))
         if with_members:
-            stmt = stmt.options(selectinload(Workspace.members))
+            stmt = stmt.options(
+                selectinload(Workspace.memberships),
+                selectinload(Workspace.members),
+            )
         return list(self.db.scalars(stmt))
+
+    def get_membership(self, workspace_id: str, member_id: str) -> WorkspaceMember | None:
+        return self.db.get(WorkspaceMember, (workspace_id, member_id))
+
+    def list_memberships(self, workspace_id: str) -> list[WorkspaceMember]:
+        stmt = (
+            select(WorkspaceMember)
+            .options(selectinload(WorkspaceMember.member))
+            .where(WorkspaceMember.workspace_id == workspace_id)
+        )
+        return list(self.db.scalars(stmt))
+
+    def list_workspace_ids_for_member(self, member_id: str) -> set[str]:
+        stmt = select(WorkspaceMember.workspace_id).where(WorkspaceMember.member_id == member_id)
+        return set(self.db.scalars(stmt))
+
+    def list_admin_workspace_ids_for_member(self, member_id: str) -> set[str]:
+        role_stmt = select(WorkspaceMember.workspace_id).where(
+            WorkspaceMember.member_id == member_id,
+            WorkspaceMember.role.in_(("Owner", "Admin")),
+        )
+        owner_stmt = select(Workspace.id).where(Workspace.owner_id == member_id)
+        return set(self.db.scalars(role_stmt)) | set(self.db.scalars(owner_stmt))
+
+    def is_owner_of_any_workspace(self, member_id: str) -> bool:
+        stmt = select(Workspace.id).where(Workspace.owner_id == member_id).limit(1)
+        return self.db.scalar(stmt) is not None
+
+    def list_member_ids_in_workspaces(self, workspace_ids: set[str]) -> set[str]:
+        if not workspace_ids:
+            return set()
+        stmt = select(WorkspaceMember.member_id).where(
+            WorkspaceMember.workspace_id.in_(workspace_ids)
+        )
+        return set(self.db.scalars(stmt))

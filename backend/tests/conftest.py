@@ -10,15 +10,28 @@ from app.main import create_app
 from app.seed import reset_demo_data, seed_demo_data
 
 
+@pytest.fixture(scope="session")
+def _pg_schema_ready() -> None:
+    """Recreate schema once per session when running against PostgreSQL TEST_DATABASE_URL."""
+    test_db_url = os.getenv("TEST_DATABASE_URL")
+    if not test_db_url:
+        return
+    test_engine = build_engine(test_db_url)
+    Base.metadata.drop_all(bind=test_engine)
+    Base.metadata.create_all(bind=test_engine)
+    test_engine.dispose()
+
+
 @pytest.fixture()
-def db_session_factory(tmp_path) -> Generator[sessionmaker[Session], None, None]:
+def db_session_factory(
+    tmp_path, _pg_schema_ready
+) -> Generator[sessionmaker[Session], None, None]:
     test_db_url = os.getenv("TEST_DATABASE_URL")
     if test_db_url:
         test_engine = build_engine(test_db_url)
         TestingSessionLocal = sessionmaker(
             bind=test_engine, autoflush=False, autocommit=False, expire_on_commit=False
         )
-        Base.metadata.create_all(bind=test_engine)
         with TestingSessionLocal() as db:
             reset_demo_data(db)
         yield TestingSessionLocal
@@ -53,3 +66,36 @@ def client(db_session_factory) -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture()
+def auth_headers_factory(client: TestClient):
+    """Return a helper that registers/logs in a user and returns Bearer headers."""
+
+    def _auth_headers(
+        email: str,
+        full_name: str = "Test User",
+        password: str = "StrongPass123!",
+    ) -> dict[str, str]:
+        res = client.post(
+            "/api/v1/auth/register",
+            json={"fullName": full_name, "email": email, "password": password},
+        )
+        if res.status_code == 409:
+            res = client.post(
+                "/api/v1/auth/login",
+                json={"email": email, "password": password},
+            )
+        assert res.status_code in (200, 201), res.text
+        token = res.json()["accessToken"]
+        return {"Authorization": f"Bearer {token}"}
+
+    return _auth_headers
+
+
+@pytest.fixture()
+def authed_client(client: TestClient, auth_headers_factory) -> TestClient:
+    """TestClient pre-authenticated as seeded Owner m-ts (tanushri@orbitflow.com)."""
+    headers = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+    client.headers.update(headers)
+    return client

@@ -3,7 +3,8 @@ def test_health_endpoints(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_members_crud_uniqueness_and_task_reassignment(client):
+def test_members_crud_uniqueness_and_task_reassignment(authed_client):
+    client = authed_client
     # Create member
     res = client.post(
         "/api/v1/members",
@@ -52,7 +53,8 @@ def test_members_crud_uniqueness_and_task_reassignment(client):
     assert client.delete("/api/v1/members/m-ts").status_code == 400
 
 
-def test_activity_feed_records_mutations_and_filters(client):
+def test_activity_feed_records_mutations_and_filters(authed_client):
+    client = authed_client
     task = client.post(
         "/api/v1/tasks",
         json={"projectId": "proj-orbitflow", "title": "Activity Tracked Task"},
@@ -77,7 +79,8 @@ def test_activity_feed_records_mutations_and_filters(client):
     assert comments[0]["commentText"] == "Activity comment text"
 
 
-def test_analytics_summary_calculations(client):
+def test_analytics_summary_calculations(authed_client):
+    client = authed_client
     # Empty project -> 0 tasks, 0% completion rate
     empty_proj = client.post(
         "/api/v1/projects", json={"workspaceId": "ws-product", "name": "Empty Analytics Proj"}
@@ -110,7 +113,8 @@ def test_analytics_summary_calculations(client):
     assert [p["label"] for p in summary["trend"]] == ["Q1", "Q2", "Q3", "Q4"]
 
 
-def test_notifications_and_settings_sync(client):
+def test_notifications_and_settings_sync(authed_client):
+    client = authed_client
     notis = client.get("/api/v1/notifications").json()
     assert len(notis) >= 2
     first_id = notis[0]["id"]

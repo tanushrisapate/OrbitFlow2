@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core.dependencies import get_task_service
+from app.core.dependencies import get_current_member_id, get_task_service
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.models import Member
 from app.schemas import MemberCreate, ProjectCreate, TaskCreate, TaskUpdate, WorkspaceCreate
@@ -36,8 +36,19 @@ class _InMemoryRepo:
 
 
 class _FakeTaskRepo(_InMemoryRepo):
-    def list_all(self, *, project_id=None, status=None, priority=None, assignee_id=None, q=None):
+    def list_all(
+        self,
+        *,
+        project_id=None,
+        project_ids=None,
+        status=None,
+        priority=None,
+        assignee_id=None,
+        q=None,
+    ):
         result = list(self.items.values())
+        if project_ids is not None:
+            result = [t for t in result if t.project_id in project_ids]
         if project_id:
             result = [t for t in result if t.project_id == project_id]
         if status:
@@ -51,8 +62,8 @@ class _FakeTaskRepo(_InMemoryRepo):
             result = [t for t in result if ql in t.title.lower()]
         return result
 
-    def list_for_analytics(self, *, project_id=None):
-        return self.list_all(project_id=project_id)
+    def list_for_analytics(self, *, project_id=None, project_ids=None):
+        return self.list_all(project_id=project_id, project_ids=project_ids)
 
     def get_by_id(self, task_id, *, with_comments=False):
         return self.items.get(task_id)
@@ -64,8 +75,10 @@ class _FakeTaskRepo(_InMemoryRepo):
 
 
 class _FakeProjectRepo(_InMemoryRepo):
-    def list_all(self, *, workspace_id=None, q=None):
+    def list_all(self, *, workspace_id=None, workspace_ids=None, q=None):
         result = list(self.items.values())
+        if workspace_ids is not None:
+            result = [p for p in result if p.workspace_id in workspace_ids]
         if workspace_id:
             result = [p for p in result if p.workspace_id == workspace_id]
         return result
@@ -78,7 +91,7 @@ class _FakeProjectRepo(_InMemoryRepo):
 
 
 class _FakeWorkspaceRepo(_InMemoryRepo):
-    def list_all(self, *, q=None, sort_by="recent", sort_order="desc"):
+    def list_all(self, *, q=None, sort_by="recent", sort_order="desc", member_id=None):
         return list(self.items.values())
 
     def get_by_id(self, workspace_id, *, with_members=False):
@@ -89,8 +102,11 @@ class _FakeWorkspaceRepo(_InMemoryRepo):
 
 
 class _FakeMemberRepo(_InMemoryRepo):
-    def list_all(self, *, role=None, q=None):
-        return list(self.items.values())
+    def list_all(self, *, role=None, q=None, member_ids=None):
+        result = list(self.items.values())
+        if member_ids is not None:
+            result = [m for m in result if m.id in member_ids]
+        return result
 
     def get_by_id(self, member_id):
         return self.items.get(member_id)
@@ -246,9 +262,11 @@ def test_fastapi_dependency_override_on_service(client):
             return []
 
     client.app.dependency_overrides[get_task_service] = lambda: _StubTaskService()
+    client.app.dependency_overrides[get_current_member_id] = lambda: "m-ts"
     try:
         res = client.get("/api/v1/tasks")
         assert res.status_code == 200
         assert res.json() == []
     finally:
         client.app.dependency_overrides.pop(get_task_service, None)
+        client.app.dependency_overrides.pop(get_current_member_id, None)

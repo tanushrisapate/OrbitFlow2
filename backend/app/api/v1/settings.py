@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from app.core.dependencies import get_settings_service
+from app.core.dependencies import get_current_member_id, get_settings_service
 from app.models import UserSettings
 from app.schemas import SettingsOut, SettingsUpdate
 from app.services import SettingsService
@@ -10,6 +10,7 @@ router = APIRouter(prefix="/settings", tags=["Settings"])
 
 @router.get("", response_model=SettingsOut)
 def get_user_settings(
+    _actor_member_id: str = Depends(get_current_member_id),
     service: SettingsService = Depends(get_settings_service),
 ) -> UserSettings:
     return service.get_or_create_settings()
@@ -18,6 +19,7 @@ def get_user_settings(
 @router.patch("", response_model=SettingsOut)
 def update_user_settings(
     payload: SettingsUpdate,
+    _actor_member_id: str = Depends(get_current_member_id),
     service: SettingsService = Depends(get_settings_service),
 ) -> UserSettings:
     return service.update_settings(payload)
@@ -25,6 +27,7 @@ def update_user_settings(
 
 @router.post("/reset-demo", response_model=SettingsOut)
 def reset_demo(
+    _actor_member_id: str = Depends(get_current_member_id),
     service: SettingsService = Depends(get_settings_service),
 ) -> UserSettings:
     return service.reset_demo()

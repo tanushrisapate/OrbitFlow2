@@ -10,6 +10,8 @@ ProjectVariant = Literal["green", "yellow"]
 TaskStatus = Literal["todo", "in_progress", "review", "done"]
 TaskPriority = Literal["high", "medium", "low"]
 MemberRole = Literal["Admin", "Member"]
+WorkspaceRole = Literal["Owner", "Admin", "Member"]
+WorkspaceMemberAssignRole = Literal["Admin", "Member"]
 DefaultView = Literal["kanban", "list"]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -75,10 +77,31 @@ class WorkspaceUpdate(CamelModel):
 
 class WorkspaceResponse(WorkspaceBase):
     id: str
+    owner_id: str | None = None
     created_at: datetime
 
 
 WorkspaceOut = WorkspaceResponse
+
+
+class WorkspaceMemberInviteRequest(CamelModel):
+    member_id: str = Field(..., min_length=1)
+    role: WorkspaceMemberAssignRole = "Member"
+
+
+class WorkspaceMemberRoleUpdate(CamelModel):
+    role: WorkspaceMemberAssignRole
+
+
+class WorkspaceMemberResponse(CamelModel):
+    workspace_id: str
+    member_id: str
+    role: WorkspaceRole
+    name: str
+    initials: str
+    email: str
+    palette_index: int
+    joined_at: datetime | None = None
 
 
 # --- Projects ---
@@ -307,3 +330,57 @@ class SettingsUpdate(CamelModel):
     @classmethod
     def validate_user_name(cls, v: str | None) -> str | None:
         return _strip_required(v, "Display name") if v is not None else None
+
+
+# --- Authentication ---
+class RegisterRequest(CamelModel):
+    full_name: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        return _strip_required(v, "Full name")
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Password cannot be blank.")
+        return v
+
+
+class LoginRequest(CamelModel):
+    email: EmailStr
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RefreshRequest(CamelModel):
+    refresh_token: str = Field(..., min_length=1)
+
+
+class LogoutRequest(CamelModel):
+    refresh_token: str = Field(..., min_length=1)
+
+
+class UserResponse(CamelModel):
+    id: str
+    email: str
+    full_name: str
+    is_active: bool
+    member_id: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AuthResponse(CamelModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: UserResponse
+
+
+class MessageResponse(CamelModel):
+    detail: str

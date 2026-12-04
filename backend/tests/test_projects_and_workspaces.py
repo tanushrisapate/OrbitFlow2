@@ -1,7 +1,8 @@
 from datetime import date, timedelta
 
 
-def test_project_crud_filtering_sorting_and_cascade(client):
+def test_project_crud_filtering_sorting_and_cascade(authed_client):
+    client = authed_client
     # Create project in nonexistent workspace -> 404
     bad_ws = client.post(
         "/api/v1/projects", json={"workspaceId": "ws-missing", "name": "Invalid Proj"}
@@ -45,7 +46,8 @@ def test_project_crud_filtering_sorting_and_cascade(client):
     assert client.get(f"/api/v1/tasks/{task['id']}").status_code == 404
 
 
-def test_workspace_crud_search_sort_and_cascade_delete(client):
+def test_workspace_crud_search_sort_and_cascade_delete(authed_client):
+    client = authed_client
     # Validation: blank name -> 422
     assert client.post("/api/v1/workspaces", json={"name": "   "}).status_code == 422
 

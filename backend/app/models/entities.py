@@ -10,12 +10,21 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-workspace_members = Table(
-    "workspace_members",
-    Base.metadata,
-    Column("workspace_id", String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
-    Column("member_id", String(64), ForeignKey("members.id", ondelete="CASCADE"), primary_key=True),
-)
+class WorkspaceMember(Base):
+    __tablename__ = "workspace_members"
+
+    workspace_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    member_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="Member")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    workspace: Mapped["Workspace"] = relationship(back_populates="memberships")
+    member: Mapped["Member"] = relationship(back_populates="workspace_memberships")
+
 
 project_members = Table(
     "project_members",
@@ -35,9 +44,15 @@ class Member(Base):
     role: Mapped[str] = mapped_column(String(20), nullable=False, default="Member")
     palette_index: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
+    workspace_memberships: Mapped[list[WorkspaceMember]] = relationship(
+        back_populates="member",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     workspaces: Mapped[list["Workspace"]] = relationship(
-        secondary=workspace_members,
+        secondary="workspace_members",
         back_populates="members",
+        viewonly=True,
     )
     projects: Mapped[list["Project"]] = relationship(
         secondary=project_members,
@@ -49,14 +64,23 @@ class Workspace(Base):
     __tablename__ = "workspaces"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    owner_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     theme_id: Mapped[str] = mapped_column(String(32), nullable=False, default="product")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
+    memberships: Mapped[list[WorkspaceMember]] = relationship(
+        back_populates="workspace",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
     members: Mapped[list[Member]] = relationship(
-        secondary=workspace_members,
+        secondary="workspace_members",
         back_populates="workspaces",
+        viewonly=True,
     )
     projects: Mapped[list["Project"]] = relationship(
         back_populates="workspace",
@@ -66,7 +90,7 @@ class Workspace(Base):
 
     @property
     def member_ids(self) -> list[str]:
-        return [m.id for m in self.members]
+        return [m.member_id for m in self.memberships]
 
 
 class Project(Base):
@@ -178,3 +202,42 @@ class UserSettings(Base):
     default_view: Mapped[str] = mapped_column(String(20), nullable=False, default="kanban")
     show_toasts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     compact_cards: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    member_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
+
+    member: Mapped[Member | None] = relationship()
+    refresh_tokens: Mapped[list["RefreshToken"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    user: Mapped[User] = relationship(back_populates="refresh_tokens")

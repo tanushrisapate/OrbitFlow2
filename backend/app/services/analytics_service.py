@@ -3,6 +3,7 @@ from typing import Literal
 
 from app.repositories import TaskRepository
 from app.schemas import AnalyticsSummaryOut, TrendPoint
+from app.services.authorization_service import AuthorizationService
 from app.services.task_service import is_task_overdue
 
 AnalyticsPeriod = Literal["week", "month", "year"]
@@ -11,17 +12,33 @@ AnalyticsPeriod = Literal["week", "month", "year"]
 class AnalyticsService:
     """Business logic for aggregated task metrics and trend series."""
 
-    def __init__(self, task_repo: TaskRepository) -> None:
+    def __init__(
+        self,
+        task_repo: TaskRepository,
+        authz: AuthorizationService | None = None,
+    ) -> None:
         self.task_repo = task_repo
+        self.authz = authz
 
     def get_analytics_summary(
         self,
         *,
         period: AnalyticsPeriod = "month",
         project_id: str | None = None,
+        actor_member_id: str | None = None,
     ) -> AnalyticsSummaryOut:
         """Compute task distribution, completion rate, overdue count, and trend series."""
-        tasks = self.task_repo.list_for_analytics(project_id=project_id)
+        project_ids: set[str] | None = None
+        if actor_member_id is not None and self.authz is not None:
+            if project_id is not None and project_id != "all":
+                self.authz.require_project_access(project_id, actor_member_id)
+            else:
+                project_ids = self.authz.get_accessible_project_ids(actor_member_id)
+
+        tasks = self.task_repo.list_for_analytics(
+            project_id=project_id,
+            project_ids=project_ids,
+        )
 
         if period == "week":
             cutoff = datetime.now(timezone.utc) - timedelta(days=7)

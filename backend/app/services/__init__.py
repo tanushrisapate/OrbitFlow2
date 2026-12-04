@@ -1,5 +1,7 @@
 from app.services.activity_service import ActivityService
 from app.services.analytics_service import AnalyticsPeriod, AnalyticsService
+from app.services.auth_service import AuthService
+from app.services.authorization_service import AuthorizationService
 from app.services.member_service import MemberService
 from app.services.notification_service import NotificationService
 from app.services.project_service import ProjectService, ProjectSortBy, ProjectStatusFilter
@@ -11,6 +13,8 @@ __all__ = [
     "ActivityService",
     "AnalyticsPeriod",
     "AnalyticsService",
+    "AuthService",
+    "AuthorizationService",
     "MemberService",
     "NotificationService",
     "ProjectService",

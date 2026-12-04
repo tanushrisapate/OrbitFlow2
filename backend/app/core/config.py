@@ -1,8 +1,19 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[2]
+
+WEAK_SECRET_VALUES = {
+    "",
+    "secret",
+    "changeme",
+    "replace-with-a-long-random-secret",
+    "orbitflow-dev-secret-key-change-in-production",
+}
 
 
 class Settings(BaseSettings):
@@ -13,13 +24,18 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
     backend_host: str = "0.0.0.0"
     backend_port: int = 8000
-    cors_origins: str = (
-        "http://localhost:5173,http://127.0.0.1:5173,"
-        "http://localhost:4173,http://127.0.0.1:4173"
-    )
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"
     database_url: str = f"sqlite:///{(BASE_DIR / 'orbitflow.db').as_posix()}"
-    secret_key: str = "replace-with-a-long-random-secret"
-    access_token_expire_minutes: int = 60
+    secret_key: str = "dev-only-secret-key-not-for-production-use-32chars"
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+    refresh_cookie_name: str = "orbitflow_refresh_token"
+    refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    refresh_cookie_secure: bool | None = None
+    refresh_cookie_path: str = "/api/v1/auth"
+    auth_rate_limit_max_requests: int = 10
+    auth_rate_limit_window_seconds: int = 60
     auto_seed_demo: bool = True
 
     model_config = SettingsConfigDict(
@@ -34,6 +50,12 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
+    def resolved_refresh_cookie_secure(self) -> bool:
+        if self.refresh_cookie_secure is not None:
+            return self.refresh_cookie_secure
+        return self.app_env.lower() == "production"
+
+    @property
     def sqlalchemy_database_url(self) -> str:
         """Normalize postgresql:// URLs to use the installed psycopg v3 driver."""
         if self.database_url.startswith("postgresql://"):
@@ -41,6 +63,22 @@ class Settings(BaseSettings):
         if self.database_url.startswith("postgres://"):
             return self.database_url.replace("postgres://", "postgresql+psycopg://", 1)
         return self.database_url
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        if self.app_env.lower() == "production":
+            if self.secret_key in WEAK_SECRET_VALUES or len(self.secret_key) < 32:
+                raise ValueError(
+                    "SECRET_KEY must be at least 32 characters and not a placeholder in production."
+                )
+            origins = self.cors_origin_list
+            if not origins or "*" in origins:
+                raise ValueError(
+                    "CORS_ORIGINS must specify explicit trusted origins (no '*') in production."
+                )
+            if self.refresh_cookie_samesite == "none" and not self.resolved_refresh_cookie_secure:
+                raise ValueError("SameSite=None requires Secure=True cookies.")
+        return self
 
 
 @lru_cache

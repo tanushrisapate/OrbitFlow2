@@ -10,11 +10,13 @@ from app.models import (
     Member,
     Notification,
     Project,
+    RefreshToken,
     Task,
+    User,
     UserSettings,
     Workspace,
+    WorkspaceMember,
     project_members,
-    workspace_members,
 )
 
 DEFAULT_OWNER_ID = "m-ts"
@@ -99,58 +101,84 @@ def seed_demo_data(db: Session) -> None:
         ),
     }
     db.add_all(members.values())
+    db.flush()
+
+    def _ws_memberships(ws_id: str, owner_id: str, member_ids: list[str]) -> list[WorkspaceMember]:
+        return [
+            WorkspaceMember(
+                workspace_id=ws_id,
+                member_id=mid,
+                role=(
+                    "Owner"
+                    if mid == owner_id
+                    else "Admin"
+                    if members[mid].role == "Admin"
+                    else "Member"
+                ),
+            )
+            for mid in member_ids
+        ]
 
     workspaces = [
         Workspace(
             id="ws-product",
+            owner_id="m-ts",
             name="Product Team",
             description="Core web app design, frontend delivery, and sprint planning.",
             theme_id="product",
             created_at=days_ago(30),
-            members=[members[k] for k in ["m-ts", "m-rs", "m-aa", "m-nk", "m-ap", "m-ps"]],
+            memberships=_ws_memberships(
+                "ws-product", "m-ts", ["m-ts", "m-rs", "m-aa", "m-nk", "m-ap", "m-ps"]
+            ),
         ),
         Workspace(
             id="ws-ai",
+            owner_id="m-ts",
             name="AI Lab",
             description="Smart analytics, automation experiments, and model benchmarks.",
             theme_id="ai",
             created_at=days_ago(24),
-            members=[members[k] for k in ["m-ts", "m-aa", "m-nk", "m-rs"]],
+            memberships=_ws_memberships("ws-ai", "m-ts", ["m-ts", "m-aa", "m-nk", "m-rs"]),
         ),
         Workspace(
             id="ws-hackathon",
+            owner_id="m-ts",
             name="Hackathon",
             description="Rapid prototypes, pitch decks, and weekend build sprints.",
             theme_id="hackathon",
             created_at=days_ago(18),
-            members=[members[k] for k in ["m-ts", "m-nk", "m-ps", "m-ap"]],
+            memberships=_ws_memberships("ws-hackathon", "m-ts", ["m-ts", "m-nk", "m-ps", "m-ap"]),
         ),
         Workspace(
             id="ws-research",
+            owner_id="m-rs",
             name="Research",
             description="User interviews, usability studies, and workflow findings.",
             theme_id="research",
             created_at=days_ago(15),
-            members=[members[k] for k in ["m-rs", "m-aa", "m-ps"]],
+            memberships=_ws_memberships("ws-research", "m-rs", ["m-rs", "m-aa", "m-ps"]),
         ),
         Workspace(
             id="ws-placement",
+            owner_id="m-ts",
             name="Placement Prep",
             description="DSA practice, mock interviews, and portfolio reviews.",
             theme_id="placement",
             created_at=days_ago(12),
-            members=[members[k] for k in ["m-ts", "m-aa", "m-nk", "m-ap"]],
+            memberships=_ws_memberships("ws-placement", "m-ts", ["m-ts", "m-aa", "m-nk", "m-ap"]),
         ),
         Workspace(
             id="ws-personal",
+            owner_id="m-ts",
             name="Personal",
             description="Personal reading list, habit goals, and side projects.",
             theme_id="personal",
             created_at=days_ago(9),
-            members=[members["m-ts"]],
+            memberships=_ws_memberships("ws-personal", "m-ts", ["m-ts"]),
         ),
     ]
     db.add_all(workspaces)
+    db.flush()
 
     projects = [
         Project(
@@ -384,11 +412,13 @@ def seed_demo_data(db: Session) -> None:
 
 def reset_demo_data(db: Session) -> None:
     """Clear all persisted tables and restore the default demo seed state."""
+    db.execute(delete(RefreshToken))
+    db.execute(delete(User))
     db.execute(delete(Comment))
     db.execute(delete(Task))
     db.execute(delete(project_members))
     db.execute(delete(Project))
-    db.execute(delete(workspace_members))
+    db.execute(delete(WorkspaceMember))
     db.execute(delete(Workspace))
     db.execute(delete(Activity))
     db.execute(delete(Notification))
