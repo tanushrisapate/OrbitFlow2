@@ -10,6 +10,8 @@ export default function AuthScreen() {
     setShowLanding,
     loginUser,
     registerUser,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage,
   } = useOrbit()
 
   const [mode, setMode] = useState(authPromptTab || 'login')
@@ -53,6 +55,7 @@ export default function AuthScreen() {
 
     setSubmitting(true)
     setServerError('')
+    clearSessionExpiredMessage()
     try {
       if (mode === 'register') {
         await registerUser({
@@ -72,6 +75,8 @@ export default function AuthScreen() {
       setSubmitting(false)
     }
   }
+
+  const displayError = serverError || sessionExpiredMessage
 
   return (
     <div className="auth-page">
@@ -111,9 +116,9 @@ export default function AuthScreen() {
           </button>
         </div>
 
-        {serverError && (
+        {displayError && (
           <div className="auth-alert" role="alert">
-            {serverError}
+            {displayError}
           </div>
         )}
 

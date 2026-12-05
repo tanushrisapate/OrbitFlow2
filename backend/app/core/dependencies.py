@@ -108,8 +108,9 @@ def get_project_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     activity_service: ActivityService = Depends(get_activity_service),
     authz: AuthorizationService = Depends(get_authorization_service),
+    member_repo: MemberRepository = Depends(get_member_repository),
 ) -> ProjectService:
-    return ProjectService(project_repo, workspace_repo, activity_service, authz)
+    return ProjectService(project_repo, workspace_repo, activity_service, authz, member_repo)
 
 
 def get_task_service(
@@ -152,8 +153,10 @@ def get_notification_service(
 def get_settings_service(
     settings_repo: SettingsRepository = Depends(get_settings_repository),
     member_repo: MemberRepository = Depends(get_member_repository),
+    user_repo: UserRepository = Depends(get_user_repository),
+    authz: AuthorizationService = Depends(get_authorization_service),
 ) -> SettingsService:
-    return SettingsService(settings_repo, member_repo)
+    return SettingsService(settings_repo, member_repo, user_repo, authz)
 
 
 def get_auth_service(

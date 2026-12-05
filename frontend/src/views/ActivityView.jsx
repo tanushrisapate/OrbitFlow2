@@ -143,17 +143,30 @@ export default function ActivityView() {
                       </h2>
                       {item.commentText && <p className="comment-quote">{item.commentText}</p>}
                       <p>
-                        {item.detail}
-                        {project && (
+                        {project &&
+                        item.detail?.trim().toLowerCase() === project.name.trim().toLowerCase() ? (
+                          <button
+                            type="button"
+                            className="text-link-btn"
+                            onClick={() => openProjectTasks(project.id)}
+                          >
+                            {project.name}
+                          </button>
+                        ) : (
                           <>
-                            {' • '}
-                            <button
-                              type="button"
-                              className="text-link-btn"
-                              onClick={() => openProjectTasks(project.id)}
-                            >
-                              {project.name}
-                            </button>
+                            {item.detail}
+                            {project && (
+                              <>
+                                {' • '}
+                                <button
+                                  type="button"
+                                  className="text-link-btn"
+                                  onClick={() => openProjectTasks(project.id)}
+                                >
+                                  {project.name}
+                                </button>
+                              </>
+                            )}
                           </>
                         )}
                       </p>

@@ -55,9 +55,15 @@ async function parseErrorResponse(res) {
   if (contentType.includes('application/json')) {
     data = await res.json().catch(() => null)
   }
-  const detail =
-    (data && typeof data.detail === 'string' && data.detail) ||
-    `Request failed (${res.status})`
+  const fallbackByStatus =
+    res.status >= 500
+      ? 'Server error. Please try again shortly.'
+      : res.status === 403
+        ? 'You do not have permission to perform this action.'
+        : res.status === 404
+          ? 'The requested resource was not found.'
+          : `Request failed (${res.status})`
+  const detail = (data && typeof data.detail === 'string' && data.detail) || fallbackByStatus
   const errors = data && Array.isArray(data.errors) ? data.errors : []
   return new ApiError(detail, res.status, errors)
 }
@@ -73,13 +79,23 @@ async function rawFetch(path, options = {}) {
     headers.Authorization = `Bearer ${inMemoryAccessToken}`
   }
 
-  return fetch(`${API_BASE_URL}${path}`, {
-    method: options.method || 'GET',
-    headers,
-    body,
-    signal: options.signal,
-    credentials: 'include',
-  })
+  try {
+    return await fetch(`${API_BASE_URL}${path}`, {
+      method: options.method || 'GET',
+      headers,
+      body,
+      signal: options.signal,
+      credentials: 'include',
+    })
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw err
+    }
+    throw new ApiError(
+      'Network error: Unable to reach the server. Please check your connection and try again.',
+      0,
+    )
+  }
 }
 
 async function refreshAccessSession() {
@@ -215,7 +231,7 @@ export const orbitApi = {
       { method: 'DELETE' },
     ),
 
-  // --- Projects ---
+  // --- Projects & Project Members ---
   getProjects: (params, signal) =>
     request(`/projects${buildQuery(params)}`, { signal }),
   createProject: (payload) =>
@@ -227,6 +243,23 @@ export const orbitApi = {
     }),
   deleteProject: (id) =>
     request(`/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getProjectMembers: (projectId, signal) =>
+    request(`/projects/${encodeURIComponent(projectId)}/members`, { signal }),
+  inviteProjectMember: (projectId, payload) =>
+    request(`/projects/${encodeURIComponent(projectId)}/members`, {
+      method: 'POST',
+      body: payload,
+    }),
+  updateProjectMemberRole: (projectId, memberId, payload) =>
+    request(
+      `/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'PATCH', body: payload },
+    ),
+  removeProjectMember: (projectId, memberId) =>
+    request(
+      `/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' },
+    ),
 
   // --- Tasks & Comments ---
   getTasks: (params, signal) =>
@@ -289,22 +322,35 @@ export const orbitApi = {
         this.getSettings(signal),
       ])
 
-    const workspaceMemberEntries = await Promise.all(
-      workspaces.map(async (ws) => {
-        try {
-          const list = await this.getWorkspaceMembers(ws.id, signal)
-          return [ws.id, list]
-        } catch {
-          return [ws.id, []]
-        }
-      }),
-    )
+    const [workspaceMemberEntries, projectMemberEntries] = await Promise.all([
+      Promise.all(
+        workspaces.map(async (ws) => {
+          try {
+            const list = await this.getWorkspaceMembers(ws.id, signal)
+            return [ws.id, list]
+          } catch {
+            return [ws.id, []]
+          }
+        }),
+      ),
+      Promise.all(
+        projects.map(async (proj) => {
+          try {
+            const list = await this.getProjectMembers(proj.id, signal)
+            return [proj.id, list]
+          } catch {
+            return [proj.id, []]
+          }
+        }),
+      ),
+    ])
 
     return {
       members,
       workspaces,
       workspaceMembersByWsId: Object.fromEntries(workspaceMemberEntries),
       projects,
+      projectMembersByProjectId: Object.fromEntries(projectMemberEntries),
       tasks,
       activities,
       notifications,

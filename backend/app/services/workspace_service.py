@@ -146,6 +146,10 @@ class WorkspaceService:
             existing_by_member = {wm.member_id: wm for wm in ws.memberships}
             for wm in list(ws.memberships):
                 if wm.member_id not in resolved_ids:
+                    if hasattr(self.project_repo, "remove_member_from_workspace_projects"):
+                        self.project_repo.remove_member_from_workspace_projects(
+                            ws.id, wm.member_id
+                        )
                     ws.memberships.remove(wm)
             for member in resolved:
                 if member.id not in existing_by_member:
@@ -299,6 +303,10 @@ class WorkspaceService:
             raise NotFoundError("Workspace member not found.")
 
         member_name = wm.member.name if wm.member is not None else target_member_id
+        if hasattr(self.project_repo, "remove_member_from_workspace_projects"):
+            self.project_repo.remove_member_from_workspace_projects(
+                workspace_id, target_member_id
+            )
         self.workspace_repo.delete(wm)
         self.activity_service.record_activity(
             activity_type="member",

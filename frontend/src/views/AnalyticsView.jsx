@@ -10,7 +10,9 @@ export default function AnalyticsView() {
   const [projectId, setProjectId] = useState('all')
   const [hoveredIdx, setHoveredIdx] = useState(null)
   const [renderNow] = useState(() => Date.now())
-  const [apiSummary, setApiSummary] = useState(null)
+  const [reloadKey, setReloadKey] = useState(0)
+  const requestKey = `${apiMode}:${period}:${projectId}:${reloadKey}:${state.tasks.length}`
+  const [fetchState, setFetchState] = useState({ key: '', summary: null, error: '' })
 
   useEffect(() => {
     if (apiMode !== 'api') return
@@ -23,12 +25,24 @@ export default function AnalyticsView() {
         },
         controller.signal,
       )
-      .then((res) => setApiSummary(res))
+      .then((res) => {
+        setFetchState({ key: requestKey, summary: res, error: '' })
+      })
       .catch((err) => {
-        if (err?.name !== 'AbortError') setApiSummary(null)
+        if (err?.name !== 'AbortError') {
+          setFetchState({
+            key: requestKey,
+            summary: null,
+            error: err?.message || 'Unable to load analytics summary.',
+          })
+        }
       })
     return () => controller.abort()
-  }, [apiMode, period, projectId, state.tasks])
+  }, [apiMode, period, projectId, requestKey])
+
+  const apiSummary = apiMode === 'api' ? fetchState.summary : null
+  const apiError = apiMode === 'api' ? fetchState.error : ''
+  const loading = apiMode === 'api' && fetchState.key !== requestKey
 
   const scopedTasks = useMemo(() => {
     return state.tasks.filter((t) => {
@@ -153,7 +167,32 @@ export default function AnalyticsView() {
         }
       />
 
-      <section className="stats-grid-compact">
+      {apiError && (
+        <div className="api-error-banner" role="alert">
+          <div className="api-error-banner-text">
+            <i className="fa-solid fa-circle-exclamation"></i>
+            <span>{apiError}</span>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary"
+            style={{ padding: '5px 12px', fontSize: '0.8rem' }}
+            onClick={() => setReloadKey((k) => k + 1)}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {loading && !apiSummary ? (
+        <section className="stats-grid-compact" aria-busy="true" aria-label="Loading analytics">
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+          <div className="skeleton-card" />
+        </section>
+      ) : (
+        <section className="stats-grid-compact">
         <article className="stat-card-compact completed-card">
           <div className="stat-icon-sm">
             <i className="fa-regular fa-circle-check"></i>
@@ -205,7 +244,8 @@ export default function AnalyticsView() {
             </span>
           </div>
         </article>
-      </section>
+        </section>
+      )}
 
       <section className="charts-container">
         <article className="panel">

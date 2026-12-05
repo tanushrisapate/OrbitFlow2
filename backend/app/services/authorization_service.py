@@ -1,9 +1,15 @@
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models import Member, Project, Task, Workspace, WorkspaceMember
 from app.repositories import MemberRepository, ProjectRepository, TaskRepository, WorkspaceRepository
+from app.seed import DEFAULT_OWNER_ID
 
 WORKSPACE_MANAGE_ROLES = {"Owner", "Admin"}
 WORKSPACE_DELETE_ROLES = {"Owner"}
+
+PROJECT_VIEW_ROLES = {"Owner", "Admin", "Member", "Viewer"}
+PROJECT_TASK_WRITE_ROLES = {"Owner", "Admin", "Member"}
+PROJECT_MANAGE_ROLES = {"Owner", "Admin"}
+PROJECT_DELETE_ROLES = {"Owner"}
 
 
 class AuthorizationService:
@@ -60,9 +66,10 @@ class AuthorizationService:
     ) -> set[str]:
         if workspace_id is not None:
             self.require_workspace_access(workspace_id, member_id)
-            return self.project_repo.list_ids_by_workspace(workspace_id)
-        ws_ids = self.get_accessible_workspace_ids(member_id)
-        return self.project_repo.list_ids_by_workspaces(ws_ids)
+            ws_ids = {workspace_id}
+        else:
+            ws_ids = self.get_accessible_workspace_ids(member_id)
+        return self.project_repo.list_project_ids_for_member(member_id, workspace_ids=ws_ids)
 
     def get_accessible_member_ids(self, member_id: str) -> set[str]:
         ws_ids = self.get_accessible_workspace_ids(member_id)
@@ -78,15 +85,17 @@ class AuthorizationService:
         allowed_roles: set[str] | None = None,
         with_members: bool = False,
     ) -> Project:
-        """Verify project exists and actor holds required access in its parent workspace."""
+        """Verify project exists, actor belongs to parent workspace, and holds required project role."""
         project = self.project_repo.get_by_id(project_id, with_members=with_members)
         if project is None:
             raise NotFoundError("Project not found.")
-        self.require_workspace_access(
-            project.workspace_id,
-            member_id,
-            allowed_roles=allowed_roles,
-        )
+        self.require_workspace_access(project.workspace_id, member_id)
+
+        membership = self.project_repo.get_membership(project_id, member_id)
+        if membership is None:
+            raise ForbiddenError("You do not have access to this project.")
+        if allowed_roles is not None and membership.role not in allowed_roles:
+            raise ForbiddenError("You do not have permission to perform this action in this project.")
         return project
 
     def require_task_access(
@@ -114,6 +123,13 @@ class AuthorizationService:
         if not admin_ws_ids:
             raise ForbiddenError("Only workspace Owners or Admins can perform this action.")
         return admin_ws_ids
+
+    def require_demo_reset_access(self, member_id: str) -> None:
+        """Require that actor is the demo owner or owns at least one workspace."""
+        if member_id == DEFAULT_OWNER_ID:
+            return
+        if not self.workspace_repo.is_owner_of_any_workspace(member_id):
+            raise ForbiddenError("Only workspace Owners can reset demo data.")
 
     def require_member_view_access(self, target_member_id: str, actor_member_id: str) -> Member:
         """Verify target member exists and shares a workspace with actor."""

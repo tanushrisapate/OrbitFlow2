@@ -5,9 +5,20 @@ import { useOrbit } from '../context/useOrbit'
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export default function SettingsView() {
-  const { state, updateSettings, resetDemoData } = useOrbit()
+  const {
+    state,
+    apiMode,
+    currentUserMember,
+    isAnyWorkspaceOwner,
+    updateSettings,
+    resetDemoData,
+  } = useOrbit()
   const [draft, setDraft] = useState({})
   const [errors, setErrors] = useState({})
+
+  const canResetDemo =
+    import.meta.env.DEV &&
+    (apiMode === 'offline' || isAnyWorkspaceOwner(currentUserMember.id))
 
   const userName = draft.userName ?? state.settings.userName
   const userEmail = draft.userEmail ?? state.settings.userEmail
@@ -134,15 +145,17 @@ export default function SettingsView() {
             />
           </div>
 
-          <div className="toggle-row" style={{ marginTop: 12 }}>
-            <div>
-              <h4>Reset Interactive Demo Data</h4>
-              <p>Restore default workspaces, projects, tasks, and activity feed.</p>
+          {canResetDemo && (
+            <div className="toggle-row" style={{ marginTop: 12 }}>
+              <div>
+                <h4>Reset Interactive Demo Data</h4>
+                <p>Restore your default workspaces, projects, tasks, and preferences.</p>
+              </div>
+              <button type="button" className="btn-secondary" onClick={handleReset}>
+                <i className="fa-solid fa-rotate-left"></i> Reset
+              </button>
             </div>
-            <button type="button" className="btn-secondary" onClick={handleReset}>
-              <i className="fa-solid fa-rotate-left"></i> Reset
-            </button>
-          </div>
+          )}
         </div>
       </section>
     </div>

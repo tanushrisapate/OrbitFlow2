@@ -21,7 +21,18 @@ def build_engine(database_url: str) -> Engine:
     )
     is_sqlite = normalized_url.startswith("sqlite")
     connect_args = {"check_same_thread": False} if is_sqlite else {}
-    engine_kwargs = {"pool_pre_ping": True} if not is_sqlite else {}
+    cfg = get_settings()
+    engine_kwargs = (
+        {
+            "pool_pre_ping": True,
+            "pool_size": cfg.db_pool_size,
+            "max_overflow": cfg.db_max_overflow,
+            "pool_timeout": cfg.db_pool_timeout,
+            "pool_recycle": cfg.db_pool_recycle,
+        }
+        if not is_sqlite
+        else {}
+    )
     eng = create_engine(normalized_url, connect_args=connect_args, future=True, **engine_kwargs)
 
     if is_sqlite:

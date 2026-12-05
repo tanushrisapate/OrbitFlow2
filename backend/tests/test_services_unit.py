@@ -75,10 +75,12 @@ class _FakeTaskRepo(_InMemoryRepo):
 
 
 class _FakeProjectRepo(_InMemoryRepo):
-    def list_all(self, *, workspace_id=None, workspace_ids=None, q=None):
+    def list_all(self, *, workspace_id=None, workspace_ids=None, project_ids=None, q=None):
         result = list(self.items.values())
         if workspace_ids is not None:
             result = [p for p in result if p.workspace_id in workspace_ids]
+        if project_ids is not None:
+            result = [p for p in result if p.id in project_ids]
         if workspace_id:
             result = [p for p in result if p.workspace_id == workspace_id]
         return result

@@ -36,6 +36,7 @@ export default function MembersView() {
     manageableWorkspaces[0] ? [manageableWorkspaces[0].id] : [],
   )
   const [formErrors, setFormErrors] = useState({})
+  const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!openMenuId) return
@@ -98,8 +99,9 @@ export default function MembersView() {
     )
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submitting) return
     const cleanName = name.trim()
     const cleanEmail = email.trim()
     const errors = {}
@@ -125,16 +127,26 @@ export default function MembersView() {
       return
     }
 
-    if (modalMode.type === 'create') {
-      addMember({ name: cleanName, email: cleanEmail, role, workspaceIds })
-    } else if (modalMode.type === 'edit') {
-      updateMember(modalMode.member.id, {
-        name: cleanName,
-        email: cleanEmail,
-        role,
-      })
+    setSubmitting(true)
+    try {
+      let ok = false
+      if (modalMode.type === 'create') {
+        ok = Boolean(await addMember({ name: cleanName, email: cleanEmail, role, workspaceIds }))
+      } else if (modalMode.type === 'edit') {
+        ok = Boolean(
+          await updateMember(modalMode.member.id, {
+            name: cleanName,
+            email: cleanEmail,
+            role,
+          }),
+        )
+      }
+      if (ok) {
+        setModalMode(null)
+      }
+    } finally {
+      setSubmitting(false)
     }
-    setModalMode(null)
   }
 
   return (
@@ -411,11 +423,20 @@ export default function MembersView() {
             )}
 
             <div className="modal-footer">
-              <button type="button" className="btn-secondary" onClick={() => setModalMode(null)}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submitting}
+                onClick={() => setModalMode(null)}
+              >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary">
-                {modalMode.type === 'create' ? 'Add Member' : 'Save Changes'}
+              <button type="submit" className="btn-primary" disabled={submitting}>
+                {submitting
+                  ? 'Saving...'
+                  : modalMode.type === 'create'
+                    ? 'Add Member'
+                    : 'Save Changes'}
               </button>
             </div>
           </form>

@@ -12,6 +12,8 @@ TaskPriority = Literal["high", "medium", "low"]
 MemberRole = Literal["Admin", "Member"]
 WorkspaceRole = Literal["Owner", "Admin", "Member"]
 WorkspaceMemberAssignRole = Literal["Admin", "Member"]
+ProjectRole = Literal["Owner", "Admin", "Member", "Viewer"]
+ProjectMemberAssignRole = Literal["Admin", "Member", "Viewer"]
 DefaultView = Literal["kanban", "list"]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -158,6 +160,27 @@ class ProjectResponse(CamelModel):
 
 
 ProjectOut = ProjectResponse
+
+
+class ProjectMemberInviteRequest(CamelModel):
+    member_id: str = Field(..., min_length=1)
+    role: ProjectMemberAssignRole = "Member"
+
+
+class ProjectMemberRoleUpdate(CamelModel):
+    role: ProjectMemberAssignRole
+
+
+class ProjectMemberResponse(CamelModel):
+    id: str
+    project_id: str
+    member_id: str
+    role: ProjectRole
+    name: str
+    initials: str
+    email: str
+    palette_index: int
+    joined_at: datetime | None = None
 
 
 # --- Comments & Tasks ---

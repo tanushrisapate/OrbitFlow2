@@ -16,7 +16,10 @@ export default function TasksView() {
   const {
     state,
     currentUserMember,
+    getProjectRole,
+    canEditTasksInProject,
     canDeleteTask,
+    pushToast,
     setActiveTab,
     selectedProjectFilter,
     setSelectedProjectFilter,
@@ -26,6 +29,17 @@ export default function TasksView() {
     deleteTask,
     addTaskComment,
   } = useOrbit()
+
+  const editableProjects = useMemo(
+    () => state.projects.filter((p) => canEditTasksInProject(p.id)),
+    [canEditTasksInProject, state.projects],
+  )
+  const selectedProjectRole =
+    selectedProjectFilter !== 'all' ? getProjectRole(selectedProjectFilter) : null
+  const canCreateInCurrentScope =
+    selectedProjectFilter !== 'all'
+      ? canEditTasksInProject(selectedProjectFilter)
+      : editableProjects.length > 0
 
   const [viewModeOverride, setViewModeOverride] = useState(null)
   const viewMode = viewModeOverride ?? (state.settings.defaultView || 'kanban')
@@ -37,6 +51,9 @@ export default function TasksView() {
 
   const [showNewModal, setShowNewModal] = useState(false)
   const [detailTaskId, setDetailTaskId] = useState(null)
+  const [confirmDeleteTask, setConfirmDeleteTask] = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [commentSubmitting, setCommentSubmitting] = useState(false)
   const [commentText, setCommentText] = useState('')
   const [commentError, setCommentError] = useState('')
 
@@ -110,12 +127,16 @@ export default function TasksView() {
   )
 
   const openNewTask = (status = 'todo') => {
+    if (!canCreateInCurrentScope) {
+      pushToast('Access denied: Viewers have read-only access in this project.', 'error')
+      return
+    }
     setNewTitle('')
     setNewDescription('')
     setNewProjectId(
       selectedProjectFilter !== 'all'
         ? selectedProjectFilter
-        : state.projects[0]?.id || '',
+        : editableProjects[0]?.id || '',
     )
     setNewStatus(status)
     setNewPriority('medium')
@@ -146,8 +167,13 @@ export default function TasksView() {
     setEditErrors({})
   }
 
-  const handleCreateTask = (e) => {
+  const handleCreateTask = async (e) => {
     e.preventDefault()
+    if (submitting) return
+    if (!canEditTasksInProject(newProjectId)) {
+      setNewErrors({ projectId: 'You have read-only (Viewer) access in this project.' })
+      return
+    }
     const errors = {}
     if (!newTitle.trim()) {
       errors.title = 'Task title is required.'
@@ -159,21 +185,32 @@ export default function TasksView() {
       setNewErrors(errors)
       return
     }
-    addTask({
-      title: newTitle,
-      description: newDescription,
-      projectId: newProjectId,
-      status: newStatus,
-      priority: newPriority,
-      dueDate: newDueDate,
-      assigneeId: newAssigneeId,
-    })
-    setShowNewModal(false)
+    setSubmitting(true)
+    try {
+      const created = await addTask({
+        title: newTitle,
+        description: newDescription,
+        projectId: newProjectId,
+        status: newStatus,
+        priority: newPriority,
+        dueDate: newDueDate,
+        assigneeId: newAssigneeId,
+      })
+      if (created) {
+        setShowNewModal(false)
+      }
+    } finally {
+      setSubmitting(false)
+    }
   }
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault()
-    if (!detailTask) return
+    if (!detailTask || submitting) return
+    if (!canEditTasksInProject(detailTask.projectId)) {
+      pushToast('Access denied: Viewers have read-only access in this project.', 'error')
+      return
+    }
     const errors = {}
     if (!editTitle.trim()) {
       errors.title = 'Task title is required.'
@@ -185,29 +222,45 @@ export default function TasksView() {
       setEditErrors(errors)
       return
     }
-    updateTask(detailTask.id, {
-      title: editTitle.trim(),
-      description: editDescription.trim(),
-      projectId: editProjectId,
-      status: editStatus,
-      priority: editPriority,
-      assigneeId: editAssigneeId,
-      dueDate: editDueDate,
-    })
-    closeTaskDetail()
+    setSubmitting(true)
+    try {
+      const updated = await updateTask(detailTask.id, {
+        title: editTitle.trim(),
+        description: editDescription.trim(),
+        projectId: editProjectId,
+        status: editStatus,
+        priority: editPriority,
+        assigneeId: editAssigneeId,
+        dueDate: editDueDate,
+      })
+      if (updated) {
+        closeTaskDetail()
+      }
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   const handleDropOnColumn = (e, statusId) => {
     e.preventDefault()
     const taskId = draggedTaskId || e.dataTransfer?.getData('text/plain')
     if (taskId) {
-      moveTask(taskId, statusId)
+      const target = state.tasks.find((t) => t.id === taskId)
+      if (target && !canEditTasksInProject(target.projectId)) {
+        pushToast('Access denied: Viewers cannot move tasks in this project.', 'error')
+      } else {
+        moveTask(taskId, statusId)
+      }
     }
     setDraggedTaskId(null)
     setDragOverCol(null)
   }
 
   const stepStatus = (task, direction) => {
+    if (!canEditTasksInProject(task.projectId)) {
+      pushToast('Access denied: Viewers cannot move tasks in this project.', 'error')
+      return
+    }
     const idx = TASK_STATUSES.findIndex((s) => s.id === task.status)
     const nextIdx = idx + direction
     if (nextIdx >= 0 && nextIdx < TASK_STATUSES.length) {
@@ -215,16 +268,27 @@ export default function TasksView() {
     }
   }
 
-  const handleCommentSubmit = (e) => {
+  const handleCommentSubmit = async (e) => {
     e.preventDefault()
-    if (!detailTask) return
+    if (!detailTask || commentSubmitting) return
+    if (!canEditTasksInProject(detailTask.projectId)) {
+      setCommentError('Access denied: Viewers cannot post comments in this project.')
+      return
+    }
     if (!commentText.trim()) {
       setCommentError('Please write a comment before posting.')
       return
     }
-    addTaskComment(detailTask.id, commentText)
-    setCommentText('')
-    setCommentError('')
+    setCommentSubmitting(true)
+    try {
+      const created = await addTaskComment(detailTask.id, commentText)
+      if (created) {
+        setCommentText('')
+        setCommentError('')
+      }
+    } finally {
+      setCommentSubmitting(false)
+    }
   }
 
   const renderEmptyState = () => (
@@ -258,11 +322,11 @@ export default function TasksView() {
           >
             <i className="fa-regular fa-folder"></i> Go to Projects
           </button>
-        ) : (
+        ) : canCreateInCurrentScope ? (
           <button type="button" className="btn-primary" onClick={() => openNewTask('todo')}>
             <i className="fa-solid fa-plus"></i> New Task
           </button>
-        )}
+        ) : null}
       </div>
     </div>
   )
@@ -273,12 +337,29 @@ export default function TasksView() {
         title="Tasks"
         subtitle="Drag cards between columns or click any task to edit details and post comments."
         rightSlot={
-          <button type="button" className="btn-primary" onClick={() => openNewTask('todo')}>
-            <i className="fa-solid fa-plus"></i>
-            New Task
-          </button>
+          canCreateInCurrentScope ? (
+            <button type="button" className="btn-primary" onClick={() => openNewTask('todo')}>
+              <i className="fa-solid fa-plus"></i>
+              New Task
+            </button>
+          ) : state.projects.length > 0 ? (
+            <span className="permission-note">
+              <i className="fa-solid fa-eye"></i> {selectedProjectRole || 'Viewer'} read-only
+            </span>
+          ) : null
         }
       />
+
+      {selectedProjectFilter !== 'all' && selectedProjectRole === 'Viewer' && (
+        <div className="readonly-banner" role="status">
+          <i className="fa-solid fa-eye"></i>
+          <span>
+            You have <strong>Viewer (read-only)</strong> access in{' '}
+            <strong>{projectMap[selectedProjectFilter]?.name || 'this project'}</strong>. Creating,
+            editing, moving tasks, and posting comments are disabled.
+          </span>
+        </div>
+      )}
 
       <section className="toolbar-row">
         <div className="search-box">
@@ -367,14 +448,16 @@ export default function TasksView() {
                   <h2>
                     {col.label} <span>({colTasks.length})</span>
                   </h2>
-                  <button
-                    type="button"
-                    className="column-add-btn"
-                    title={`Add task to ${col.label}`}
-                    onClick={() => openNewTask(col.id)}
-                  >
-                    <i className="fa-solid fa-plus"></i>
-                  </button>
+                  {canCreateInCurrentScope && (
+                    <button
+                      type="button"
+                      className="column-add-btn"
+                      title={`Add task to ${col.label}`}
+                      onClick={() => openNewTask(col.id)}
+                    >
+                      <i className="fa-solid fa-plus"></i>
+                    </button>
+                  )}
                 </div>
 
                 {colTasks.length === 0 ? (
@@ -384,6 +467,7 @@ export default function TasksView() {
                     const assignee = memberMap[task.assigneeId]
                     const project = projectMap[task.projectId]
                     const overdue = isTaskOverdue(task)
+                    const canEditTask = canEditTasksInProject(task.projectId)
                     const palette = assignee
                       ? AVATAR_PALETTES[assignee.paletteIndex % AVATAR_PALETTES.length]
                       : AVATAR_PALETTES[0]
@@ -391,9 +475,13 @@ export default function TasksView() {
                     return (
                       <article
                         key={task.id}
-                        draggable
+                        draggable={canEditTask}
                         className={`task-card ${draggedTaskId === task.id ? 'dragging' : ''}`}
                         onDragStart={(e) => {
+                          if (!canEditTask) {
+                            e.preventDefault()
+                            return
+                          }
                           if (e.dataTransfer) {
                             e.dataTransfer.setData('text/plain', task.id)
                             e.dataTransfer.effectAllowed = 'move'
@@ -411,31 +499,33 @@ export default function TasksView() {
                             <h3>{task.title}</h3>
                             {project && <span className="task-project-tag">{project.name}</span>}
                           </div>
-                          <div
-                            className="task-quick-move"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              className="quick-move-btn"
-                              disabled={colIdx === 0}
-                              title="Move left"
-                              aria-label="Move task left"
-                              onClick={() => stepStatus(task, -1)}
+                          {canEditTask && (
+                            <div
+                              className="task-quick-move"
+                              onClick={(e) => e.stopPropagation()}
                             >
-                              <i className="fa-solid fa-chevron-left"></i>
-                            </button>
-                            <button
-                              type="button"
-                              className="quick-move-btn"
-                              disabled={colIdx === TASK_STATUSES.length - 1}
-                              title="Move right"
-                              aria-label="Move task right"
-                              onClick={() => stepStatus(task, 1)}
-                            >
-                              <i className="fa-solid fa-chevron-right"></i>
-                            </button>
-                          </div>
+                              <button
+                                type="button"
+                                className="quick-move-btn"
+                                disabled={colIdx === 0}
+                                title="Move left"
+                                aria-label="Move task left"
+                                onClick={() => stepStatus(task, -1)}
+                              >
+                                <i className="fa-solid fa-chevron-left"></i>
+                              </button>
+                              <button
+                                type="button"
+                                className="quick-move-btn"
+                                disabled={colIdx === TASK_STATUSES.length - 1}
+                                title="Move right"
+                                aria-label="Move task right"
+                                onClick={() => stepStatus(task, 1)}
+                              >
+                                <i className="fa-solid fa-chevron-right"></i>
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div className="task-badges-row">
@@ -486,6 +576,7 @@ export default function TasksView() {
           {filteredTasks.map((task) => {
             const assignee = memberMap[task.assigneeId]
             const project = projectMap[task.projectId]
+            const canEditTask = canEditTasksInProject(task.projectId)
             return (
               <div
                 key={task.id}
@@ -500,6 +591,7 @@ export default function TasksView() {
                     style={{ padding: '5px 8px', fontSize: '0.76rem' }}
                     aria-label={`Change status for ${task.title}`}
                     value={task.status}
+                    disabled={!canEditTask}
                     onChange={(e) => moveTask(task.id, e.target.value)}
                   >
                     {TASK_STATUSES.map((s) => (
@@ -558,7 +650,7 @@ export default function TasksView() {
                   id="task-project"
                   className={`form-select ${newErrors.projectId ? 'input-error' : ''}`}
                   value={newProjectId}
-                  disabled={state.projects.length === 0}
+                  disabled={editableProjects.length === 0}
                   onChange={(e) => {
                     setNewProjectId(e.target.value)
                     if (newErrors.projectId) {
@@ -566,10 +658,10 @@ export default function TasksView() {
                     }
                   }}
                 >
-                  {state.projects.length === 0 ? (
-                    <option value="">No projects available</option>
+                  {editableProjects.length === 0 ? (
+                    <option value="">No editable projects available</option>
                   ) : (
-                    state.projects.map((p) => (
+                    editableProjects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
@@ -643,20 +735,54 @@ export default function TasksView() {
               <button
                 type="button"
                 className="btn-secondary"
+                disabled={submitting}
                 onClick={() => setShowNewModal(false)}
               >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary">
-                Add Task
+              <button type="submit" className="btn-primary" disabled={submitting}>
+                {submitting ? 'Adding...' : 'Add Task'}
               </button>
             </div>
           </form>
         </Modal>
       )}
 
-      {detailTask && (
+      {detailTask && (() => {
+        const canEditDetail = canEditTasksInProject(detailTask.projectId)
+        const detailRole = getProjectRole(detailTask.projectId)
+        const detailProject = projectMap[detailTask.projectId]
+        return (
         <Modal title="Task Details" wide onClose={closeTaskDetail}>
+          {detailRole && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              <span style={{ fontSize: '0.8rem', color: '#6b746d' }}>
+                Project: <strong>{detailProject?.name || 'Project'}</strong>
+              </span>
+              <span className={`role-pill-sm ${detailRole.toLowerCase()}`}>
+                Project Role: {detailRole}
+              </span>
+            </div>
+          )}
+
+          {!canEditDetail && (
+            <div className="readonly-banner" role="status">
+              <i className="fa-solid fa-lock"></i>
+              <span>
+                Read-only access (Viewer): you cannot edit this task or post comments in this
+                project.
+              </span>
+            </div>
+          )}
+
           <form id="task-edit-form" onSubmit={handleSaveEdit} noValidate>
             <div className="form-group">
               <label htmlFor="edit-task-title">Title</label>
@@ -664,6 +790,7 @@ export default function TasksView() {
                 id="edit-task-title"
                 className={`form-input ${editErrors.title ? 'input-error' : ''}`}
                 type="text"
+                disabled={!canEditDetail}
                 value={editTitle}
                 onChange={(e) => {
                   setEditTitle(e.target.value)
@@ -679,6 +806,7 @@ export default function TasksView() {
                 id="edit-task-desc"
                 className="form-textarea"
                 rows={3}
+                disabled={!canEditDetail}
                 value={editDescription}
                 placeholder="Add notes..."
                 onChange={(e) => setEditDescription(e.target.value)}
@@ -692,7 +820,7 @@ export default function TasksView() {
                   id="edit-task-project"
                   className={`form-select ${editErrors.projectId ? 'input-error' : ''}`}
                   value={editProjectId}
-                  disabled={state.projects.length === 0}
+                  disabled={!canEditDetail || editableProjects.length === 0}
                   onChange={(e) => {
                     setEditProjectId(e.target.value)
                     if (editErrors.projectId) {
@@ -700,7 +828,7 @@ export default function TasksView() {
                     }
                   }}
                 >
-                  {state.projects.map((p) => (
+                  {(canEditDetail ? editableProjects : state.projects).map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -713,6 +841,7 @@ export default function TasksView() {
                 <select
                   id="edit-task-status"
                   className="form-select"
+                  disabled={!canEditDetail}
                   value={editStatus}
                   onChange={(e) => setEditStatus(e.target.value)}
                 >
@@ -731,6 +860,7 @@ export default function TasksView() {
                 <select
                   id="edit-task-priority"
                   className="form-select"
+                  disabled={!canEditDetail}
                   value={editPriority}
                   onChange={(e) => setEditPriority(e.target.value)}
                 >
@@ -747,6 +877,7 @@ export default function TasksView() {
                   id="edit-task-due"
                   className="form-input"
                   type="date"
+                  disabled={!canEditDetail}
                   value={editDueDate}
                   onChange={(e) => setEditDueDate(e.target.value)}
                 />
@@ -758,6 +889,7 @@ export default function TasksView() {
               <select
                 id="edit-task-assignee"
                 className="form-select"
+                disabled={!canEditDetail}
                 value={editAssigneeId}
                 onChange={(e) => setEditAssigneeId(e.target.value)}
               >
@@ -802,22 +934,26 @@ export default function TasksView() {
               })
             )}
 
-            <form className="comment-form" onSubmit={handleCommentSubmit} noValidate>
-              <input
-                className={`form-input ${commentError ? 'input-error' : ''}`}
-                type="text"
-                placeholder="Write a comment..."
-                value={commentText}
-                onChange={(e) => {
-                  setCommentText(e.target.value)
-                  if (commentError) setCommentError('')
-                }}
-              />
-              <button type="submit" className="btn-primary">
-                Post
-              </button>
-            </form>
-            {commentError && <p className="form-error">{commentError}</p>}
+            {canEditDetail && (
+              <>
+                <form className="comment-form" onSubmit={handleCommentSubmit} noValidate>
+                  <input
+                    className={`form-input ${commentError ? 'input-error' : ''}`}
+                    type="text"
+                    placeholder="Write a comment..."
+                    value={commentText}
+                    onChange={(e) => {
+                      setCommentText(e.target.value)
+                      if (commentError) setCommentError('')
+                    }}
+                  />
+                  <button type="submit" className="btn-primary" disabled={commentSubmitting}>
+                    {commentSubmitting ? 'Posting...' : 'Post'}
+                  </button>
+                </form>
+                {commentError && <p className="form-error">{commentError}</p>}
+              </>
+            )}
           </div>
 
           <div className="modal-footer modal-footer-split">
@@ -825,26 +961,83 @@ export default function TasksView() {
               <button
                 type="button"
                 className="btn-danger"
-                onClick={() => {
-                  deleteTask(detailTask.id)
-                  closeTaskDetail()
-                }}
+                disabled={submitting}
+                onClick={() => setConfirmDeleteTask(detailTask)}
               >
                 <i className="fa-regular fa-trash-can"></i> Delete Task
               </button>
             ) : (
               <span className="permission-note">
-                <i className="fa-solid fa-lock"></i> Only Owner/Admin can delete
+                <i className="fa-solid fa-lock"></i>{' '}
+                {canEditDetail ? 'Only project Owner/Admin can delete' : 'Viewer read-only'}
               </span>
             )}
             <div className="modal-footer-right">
-              <button type="button" className="btn-secondary" onClick={closeTaskDetail}>
-                Cancel
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submitting}
+                onClick={closeTaskDetail}
+              >
+                {canEditDetail ? 'Cancel' : 'Close'}
               </button>
-              <button type="submit" form="task-edit-form" className="btn-primary">
-                Save Changes
-              </button>
+              {canEditDetail && (
+                <button
+                  type="submit"
+                  form="task-edit-form"
+                  className="btn-primary"
+                  disabled={submitting}
+                >
+                  {submitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              )}
             </div>
+          </div>
+        </Modal>
+        )
+      })()}
+
+      {confirmDeleteTask && (
+        <Modal
+          title="Delete Task"
+          onClose={() => {
+            if (!submitting) setConfirmDeleteTask(null)
+          }}
+        >
+          <p className="confirm-text">
+            Are you sure you want to delete <strong>{confirmDeleteTask.title}</strong>? This action
+            cannot be undone.
+          </p>
+          <div className="modal-footer">
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={submitting}
+              onClick={() => setConfirmDeleteTask(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-danger"
+              disabled={submitting}
+              onClick={async () => {
+                if (submitting) return
+                setSubmitting(true)
+                try {
+                  const deleted = await deleteTask(confirmDeleteTask.id)
+                  if (deleted) {
+                    setConfirmDeleteTask(null)
+                    closeTaskDetail()
+                  }
+                } finally {
+                  setSubmitting(false)
+                }
+              }}
+            >
+              <i className="fa-regular fa-trash-can"></i>{' '}
+              {submitting ? 'Deleting...' : 'Delete Task'}
+            </button>
           </div>
         </Modal>
       )}

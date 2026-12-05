@@ -17,6 +17,7 @@ function createEmptyApiState() {
     workspaces: [],
     workspaceMembersByWsId: {},
     projects: [],
+    projectMembersByProjectId: {},
     tasks: [],
     activities: [],
     notifications: [],
@@ -34,18 +35,21 @@ function createEmptyApiState() {
 function loadOfflineState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return { ...createInitialData(), workspaceMembersByWsId: {} }
+    if (!raw) {
+      return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
+    }
     const parsed = JSON.parse(raw)
     if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.projects)) {
-      return { ...createInitialData(), workspaceMembersByWsId: {} }
+      return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
     }
     return {
       ...createInitialData(),
       ...parsed,
       workspaceMembersByWsId: parsed.workspaceMembersByWsId || {},
+      projectMembersByProjectId: parsed.projectMembersByProjectId || {},
     }
   } catch {
-    return { ...createInitialData(), workspaceMembersByWsId: {} }
+    return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
   }
 }
 
@@ -59,12 +63,18 @@ export function OrbitProvider({ children }) {
   const [authStatus, setAuthStatus] = useState('checking') // 'checking' | 'authenticated' | 'unauthenticated' | 'offline'
   const [authUser, setAuthUser] = useState(null)
   const [authPromptTab, setAuthPromptTab] = useState('login')
+  const [isBootstrapping, setIsBootstrapping] = useState(false)
+  const [apiError, setApiError] = useState('')
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState('')
   const apiConnectedRef = useRef(false)
   const [activeTab, setActiveTab] = useState('dashboard')
   const [showLanding, setShowLanding] = useState(true)
   const [selectedWorkspaceFilter, setSelectedWorkspaceFilter] = useState('all')
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('all')
   const [toasts, setToasts] = useState([])
+
+  const clearApiError = useCallback(() => setApiError(''), [])
+  const clearSessionExpiredMessage = useCallback(() => setSessionExpiredMessage(''), [])
 
   const pushToast = useCallback(
     (message, variant = 'success') => {
@@ -78,6 +88,18 @@ export function OrbitProvider({ children }) {
     [state.settings.showToasts],
   )
 
+  const handleMutationError = useCallback(
+    (err, fallbackMessage) => {
+      const msg = err?.message || fallbackMessage
+      if (err?.status === 0) {
+        setApiError(msg)
+      }
+      pushToast(msg, 'error')
+      return msg
+    },
+    [pushToast],
+  )
+
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
@@ -86,6 +108,8 @@ export function OrbitProvider({ children }) {
     setAccessToken(null)
     setAuthUser(null)
     setAuthStatus('unauthenticated')
+    setIsBootstrapping(false)
+    setApiError('')
     setState(createEmptyApiState())
     setActiveTab('dashboard')
     setSelectedWorkspaceFilter('all')
@@ -93,13 +117,20 @@ export function OrbitProvider({ children }) {
   }, [])
 
   const hydrateAuthenticatedSession = useCallback(async (user) => {
-    const serverState = await orbitApi.fetchBootstrapState()
-    apiConnectedRef.current = true
-    setApiMode('api')
-    setAuthUser(user)
-    setState(serverState)
-    setAuthStatus('authenticated')
-    return serverState
+    setIsBootstrapping(true)
+    try {
+      const serverState = await orbitApi.fetchBootstrapState()
+      apiConnectedRef.current = true
+      setApiMode('api')
+      setApiError('')
+      setSessionExpiredMessage('')
+      setAuthUser(user)
+      setState(serverState)
+      setAuthStatus('authenticated')
+      return serverState
+    } finally {
+      setIsBootstrapping(false)
+    }
   }, [])
 
   useEffect(() => {
@@ -111,11 +142,14 @@ export function OrbitProvider({ children }) {
         }
       },
       onAuthExpired: () => {
+        setSessionExpiredMessage('Your session has expired. Please sign in again.')
         resetClientSessionState()
+        setShowLanding(false)
+        pushToast('Session expired. Please sign in again.', 'error')
       },
     })
     return () => setAuthCallbacks({})
-  }, [resetClientSessionState])
+  }, [pushToast, resetClientSessionState])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -135,9 +169,11 @@ export function OrbitProvider({ children }) {
 
       apiConnectedRef.current = true
       setApiMode('api')
+      setIsBootstrapping(true)
       try {
         const authData = await orbitApi.refresh()
         const serverState = await orbitApi.fetchBootstrapState(controller.signal)
+        setApiError('')
         setAuthUser(authData.user)
         setState(serverState)
         setAuthStatus('authenticated')
@@ -147,6 +183,10 @@ export function OrbitProvider({ children }) {
         setAuthUser(null)
         setState(createEmptyApiState())
         setAuthStatus('unauthenticated')
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsBootstrapping(false)
+        }
       }
     }
 
@@ -175,6 +215,16 @@ export function OrbitProvider({ children }) {
     }
   }, [])
 
+  const syncNotifications = useCallback(async () => {
+    if (!apiConnectedRef.current) return
+    try {
+      const notifications = await orbitApi.getNotifications()
+      setState((prev) => ({ ...prev, notifications }))
+    } catch {
+      // non-fatal background sync
+    }
+  }, [])
+
   const refreshWorkspaceMembers = useCallback(async (workspaceId) => {
     if (!apiConnectedRef.current) return []
     try {
@@ -184,6 +234,23 @@ export function OrbitProvider({ children }) {
         workspaceMembersByWsId: {
           ...prev.workspaceMembersByWsId,
           [workspaceId]: list,
+        },
+      }))
+      return list
+    } catch {
+      return []
+    }
+  }, [])
+
+  const refreshProjectMembers = useCallback(async (projectId) => {
+    if (!apiConnectedRef.current) return []
+    try {
+      const list = await orbitApi.getProjectMembers(projectId)
+      setState((prev) => ({
+        ...prev,
+        projectMembersByProjectId: {
+          ...prev.projectMembersByProjectId,
+          [projectId]: list,
         },
       }))
       return list
@@ -293,19 +360,54 @@ export function OrbitProvider({ children }) {
     [apiMode, canManageWorkspace, state.workspaces],
   )
 
-  const projectByIdMap = useMemo(
-    () => Object.fromEntries(state.projects.map((p) => [p.id, p])),
-    [state.projects],
+  const getProjectRole = useCallback(
+    (projectId) => {
+      if (!projectId) return null
+      if (apiMode === 'offline') return 'Owner'
+      const roster = state.projectMembersByProjectId?.[projectId] || []
+      const entry = roster.find((m) => m.memberId === currentUserMember.id)
+      return entry?.role || null
+    },
+    [apiMode, currentUserMember.id, state.projectMembersByProjectId],
+  )
+
+  const canManageProject = useCallback(
+    (projectId) => {
+      const role = getProjectRole(projectId)
+      return role === 'Owner' || role === 'Admin'
+    },
+    [getProjectRole],
+  )
+
+  const canDeleteProject = useCallback(
+    (projectId) => getProjectRole(projectId) === 'Owner',
+    [getProjectRole],
+  )
+
+  const canEditTasksInProject = useCallback(
+    (projectId) => {
+      if (apiMode === 'offline') return true
+      const role = getProjectRole(projectId)
+      return role === 'Owner' || role === 'Admin' || role === 'Member'
+    },
+    [apiMode, getProjectRole],
+  )
+
+  const canDeleteTasksInProject = useCallback(
+    (projectId) => {
+      if (apiMode === 'offline') return true
+      const role = getProjectRole(projectId)
+      return role === 'Owner' || role === 'Admin'
+    },
+    [apiMode, getProjectRole],
   )
 
   const canDeleteTask = useCallback(
     (task) => {
       if (!task) return false
-      if (apiMode === 'offline') return true
-      const project = projectByIdMap[task.projectId]
-      return project ? canManageWorkspace(project.workspaceId) : false
+      return canDeleteTasksInProject(task.projectId)
     },
-    [apiMode, canManageWorkspace, projectByIdMap],
+    [canDeleteTasksInProject],
   )
 
   const isAnyWorkspaceOwner = useCallback(
@@ -358,26 +460,53 @@ export function OrbitProvider({ children }) {
 
   // --- Workspace actions ---
   const addWorkspace = useCallback(
-    (payload) => {
+    async (payload) => {
       const cleanName = payload.name?.trim()
       if (!cleanName) return null
 
+      const requestedMemberIds = Array.from(
+        new Set(
+          (payload.memberIds?.length ? payload.memberIds : [currentUserMember.id]).filter(
+            Boolean,
+          ),
+        ),
+      )
+
       if (apiConnectedRef.current) {
-        orbitApi
-          .createWorkspace({
+        try {
+          const created = await orbitApi.createWorkspace({
             name: cleanName,
             description: payload.description?.trim() || '',
             themeId: payload.themeId || 'product',
-            memberIds: payload.memberIds || [],
+            memberIds: requestedMemberIds,
           })
-          .then((created) => {
-            setState((prev) => ({ ...prev, workspaces: [created, ...prev.workspaces] }))
-            refreshWorkspaceMembers(created.id)
-            syncActivities()
-            pushToast(`Workspace "${created.name}" created`)
-          })
-          .catch((err) => pushToast(err.message || 'Failed to create workspace', 'error'))
-        return null
+          const ownerMembership = {
+            workspaceId: created.id,
+            memberId: currentUserMember.id,
+            role: 'Owner',
+            name: currentUserMember.name,
+            initials: currentUserMember.initials,
+            email: currentUserMember.email,
+            paletteIndex: currentUserMember.paletteIndex ?? 0,
+          }
+          setState((prev) => ({
+            ...prev,
+            workspaces: [created, ...prev.workspaces],
+            workspaceMembersByWsId: {
+              ...prev.workspaceMembersByWsId,
+              [created.id]:
+                prev.workspaceMembersByWsId?.[created.id]?.length > 0
+                  ? prev.workspaceMembersByWsId[created.id]
+                  : [ownerMembership],
+            },
+          }))
+          await Promise.all([refreshWorkspaceMembers(created.id), syncActivities()])
+          pushToast(`Workspace "${created.name}" created`)
+          return created
+        } catch (err) {
+          pushToast(err.message || 'Failed to create workspace', 'error')
+          throw err
+        }
       }
 
       const id = makeId('ws')
@@ -387,7 +516,7 @@ export function OrbitProvider({ children }) {
         name: cleanName,
         description: payload.description?.trim() || 'Team collaboration workspace.',
         themeId: payload.themeId || 'product',
-        memberIds: payload.memberIds?.length ? payload.memberIds : [currentUserMember.id],
+        memberIds: requestedMemberIds,
         createdAt: new Date().toISOString(),
       }
       setState((prev) => ({
@@ -403,14 +532,23 @@ export function OrbitProvider({ children }) {
         }),
       }))
       pushToast(`Workspace "${newWorkspace.name}" created`)
-      return id
+      return newWorkspace
     },
-    [currentUserMember.id, pushToast, refreshWorkspaceMembers, syncActivities],
+    [
+      currentUserMember.email,
+      currentUserMember.id,
+      currentUserMember.initials,
+      currentUserMember.name,
+      currentUserMember.paletteIndex,
+      pushToast,
+      refreshWorkspaceMembers,
+      syncActivities,
+    ],
   )
 
   const updateWorkspace = useCallback(
-    (id, updates) => {
-      if (updates.name !== undefined && !updates.name.trim()) return
+    async (id, updates) => {
+      if (updates.name !== undefined && !updates.name.trim()) return null
       const cleanUpdates = {
         ...updates,
         ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
@@ -418,18 +556,19 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .updateWorkspace(id, cleanUpdates)
-          .then((updated) => {
-            setState((prev) => ({
-              ...prev,
-              workspaces: prev.workspaces.map((ws) => (ws.id === id ? updated : ws)),
-            }))
-            refreshWorkspaceMembers(id)
-            pushToast('Workspace updated')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to update workspace', 'error'))
-        return
+        try {
+          const updated = await orbitApi.updateWorkspace(id, cleanUpdates)
+          setState((prev) => ({
+            ...prev,
+            workspaces: prev.workspaces.map((ws) => (ws.id === id ? updated : ws)),
+          }))
+          await refreshWorkspaceMembers(id)
+          pushToast('Workspace updated')
+          return updated
+        } catch (err) {
+          pushToast(err.message || 'Failed to update workspace', 'error')
+          throw err
+        }
       }
 
       setState((prev) => ({
@@ -437,12 +576,13 @@ export function OrbitProvider({ children }) {
         workspaces: prev.workspaces.map((ws) => (ws.id === id ? { ...ws, ...cleanUpdates } : ws)),
       }))
       pushToast('Workspace updated')
+      return null
     },
     [pushToast, refreshWorkspaceMembers],
   )
 
   const deleteWorkspace = useCallback(
-    (id) => {
+    async (id) => {
       const removedFromSelectedProject =
         selectedProjectFilter !== 'all' &&
         state.projects.some((p) => p.id === selectedProjectFilter && p.workspaceId === id)
@@ -485,22 +625,26 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .deleteWorkspace(id)
-          .then(() => {
-            applyLocalDelete()
-            syncActivities()
-            pushToast('Workspace deleted', 'info')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to delete workspace', 'error'))
-        return
+        try {
+          await orbitApi.deleteWorkspace(id)
+          setApiError('')
+          applyLocalDelete()
+          syncActivities()
+          pushToast('Workspace deleted', 'info')
+          return true
+        } catch (err) {
+          handleMutationError(err, 'Failed to delete workspace')
+          return false
+        }
       }
 
       applyLocalDelete()
       pushToast('Workspace deleted', 'info')
+      return true
     },
     [
       currentUserMember.id,
+      handleMutationError,
       pushToast,
       selectedProjectFilter,
       selectedWorkspaceFilter,
@@ -602,29 +746,57 @@ export function OrbitProvider({ children }) {
 
   // --- Project actions ---
   const addProject = useCallback(
-    (payload) => {
+    async (payload) => {
       const cleanName = payload.name?.trim()
       if (!cleanName) return null
       const resolvedWorkspaceId = payload.workspaceId || state.workspaces[0]?.id || ''
+      const requestedMemberIds = Array.from(
+        new Set(
+          (payload.memberIds?.length ? payload.memberIds : [currentUserMember.id]).filter(
+            Boolean,
+          ),
+        ),
+      )
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .createProject({
+        try {
+          const created = await orbitApi.createProject({
             workspaceId: resolvedWorkspaceId,
             name: cleanName,
             description: payload.description?.trim() || '',
             dueDate: payload.dueDate === undefined ? getOffsetIsoDate(14) : payload.dueDate,
             symbol: payload.symbol || 'fa-solid fa-folder-open',
             variant: payload.variant || 'green',
-            memberIds: payload.memberIds || [],
+            memberIds: requestedMemberIds,
           })
-          .then((created) => {
-            setState((prev) => ({ ...prev, projects: [created, ...prev.projects] }))
-            syncActivities()
-            pushToast(`Project "${created.name}" created`)
-          })
-          .catch((err) => pushToast(err.message || 'Failed to create project', 'error'))
-        return null
+          const ownerMembership = {
+            id: makeId('pm'),
+            projectId: created.id,
+            memberId: currentUserMember.id,
+            role: 'Owner',
+            name: currentUserMember.name,
+            initials: currentUserMember.initials,
+            email: currentUserMember.email,
+            paletteIndex: currentUserMember.paletteIndex ?? 0,
+          }
+          setState((prev) => ({
+            ...prev,
+            projects: [created, ...prev.projects],
+            projectMembersByProjectId: {
+              ...prev.projectMembersByProjectId,
+              [created.id]:
+                prev.projectMembersByProjectId?.[created.id]?.length > 0
+                  ? prev.projectMembersByProjectId[created.id]
+                  : [ownerMembership],
+            },
+          }))
+          await Promise.all([refreshProjectMembers(created.id), syncActivities()])
+          pushToast(`Project "${created.name}" created`)
+          return created
+        } catch (err) {
+          pushToast(err.message || 'Failed to create project', 'error')
+          throw err
+        }
       }
 
       const id = makeId('proj')
@@ -636,7 +808,7 @@ export function OrbitProvider({ children }) {
         dueDate: payload.dueDate === undefined ? getOffsetIsoDate(14) : payload.dueDate,
         symbol: payload.symbol || 'fa-solid fa-folder-open',
         variant: payload.variant || 'green',
-        memberIds: payload.memberIds?.length ? payload.memberIds : [currentUserMember.id],
+        memberIds: requestedMemberIds,
         createdAt: new Date().toISOString(),
       }
       setState((prev) => ({
@@ -652,14 +824,24 @@ export function OrbitProvider({ children }) {
         }),
       }))
       pushToast(`Project "${newProject.name}" created`)
-      return id
+      return newProject
     },
-    [currentUserMember.id, pushToast, state.workspaces, syncActivities],
+    [
+      currentUserMember.email,
+      currentUserMember.id,
+      currentUserMember.initials,
+      currentUserMember.name,
+      currentUserMember.paletteIndex,
+      pushToast,
+      refreshProjectMembers,
+      state.workspaces,
+      syncActivities,
+    ],
   )
 
   const updateProject = useCallback(
-    (id, updates) => {
-      if (updates.name !== undefined && !updates.name.trim()) return
+    async (id, updates) => {
+      if (updates.name !== undefined && !updates.name.trim()) return null
       const cleanUpdates = {
         ...updates,
         ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
@@ -667,17 +849,19 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .updateProject(id, cleanUpdates)
-          .then((updated) => {
-            setState((prev) => ({
-              ...prev,
-              projects: prev.projects.map((p) => (p.id === id ? updated : p)),
-            }))
-            pushToast('Project updated')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to update project', 'error'))
-        return
+        try {
+          const updated = await orbitApi.updateProject(id, cleanUpdates)
+          setState((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) => (p.id === id ? updated : p)),
+          }))
+          await refreshProjectMembers(id)
+          pushToast('Project updated')
+          return updated
+        } catch (err) {
+          pushToast(err.message || 'Failed to update project', 'error')
+          throw err
+        }
       }
 
       setState((prev) => ({
@@ -685,12 +869,104 @@ export function OrbitProvider({ children }) {
         projects: prev.projects.map((p) => (p.id === id ? { ...p, ...cleanUpdates } : p)),
       }))
       pushToast('Project updated')
+      return null
+    },
+    [pushToast, refreshProjectMembers],
+  )
+
+  const inviteProjectMember = useCallback(
+    async (projectId, { memberId, role = 'Member' }) => {
+      if (apiConnectedRef.current) {
+        try {
+          const added = await orbitApi.inviteProjectMember(projectId, { memberId, role })
+          setState((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) =>
+              p.id === projectId && !p.memberIds.includes(memberId)
+                ? { ...p, memberIds: [...p.memberIds, memberId] }
+                : p,
+            ),
+            projectMembersByProjectId: {
+              ...prev.projectMembersByProjectId,
+              [projectId]: [
+                ...(prev.projectMembersByProjectId?.[projectId] || []).filter(
+                  (m) => m.memberId !== memberId,
+                ),
+                added,
+              ],
+            },
+          }))
+          syncActivities()
+          pushToast(`Added ${added.name} as ${added.role}`)
+          return added
+        } catch (err) {
+          pushToast(err.message || 'Failed to add project member', 'error')
+          throw err
+        }
+      }
+      return null
+    },
+    [pushToast, syncActivities],
+  )
+
+  const updateProjectMemberRole = useCallback(
+    async (projectId, memberId, role) => {
+      if (apiConnectedRef.current) {
+        try {
+          const updated = await orbitApi.updateProjectMemberRole(projectId, memberId, { role })
+          setState((prev) => ({
+            ...prev,
+            projectMembersByProjectId: {
+              ...prev.projectMembersByProjectId,
+              [projectId]: (prev.projectMembersByProjectId?.[projectId] || []).map((m) =>
+                m.memberId === memberId ? updated : m,
+              ),
+            },
+          }))
+          pushToast(`${updated.name} is now ${updated.role} in this project`)
+          return updated
+        } catch (err) {
+          pushToast(err.message || 'Failed to update project role', 'error')
+          throw err
+        }
+      }
+      return null
     },
     [pushToast],
   )
 
+  const removeProjectMember = useCallback(
+    async (projectId, memberId) => {
+      if (apiConnectedRef.current) {
+        try {
+          await orbitApi.removeProjectMember(projectId, memberId)
+          setState((prev) => ({
+            ...prev,
+            projects: prev.projects.map((p) =>
+              p.id === projectId
+                ? { ...p, memberIds: p.memberIds.filter((id) => id !== memberId) }
+                : p,
+            ),
+            projectMembersByProjectId: {
+              ...prev.projectMembersByProjectId,
+              [projectId]: (prev.projectMembersByProjectId?.[projectId] || []).filter(
+                (m) => m.memberId !== memberId,
+              ),
+            },
+          }))
+          syncActivities()
+          pushToast('Member removed from project', 'info')
+        } catch (err) {
+          pushToast(err.message || 'Failed to remove project member', 'error')
+          throw err
+        }
+      }
+    },
+    [pushToast, syncActivities],
+  )
+
   const deleteProject = useCallback(
-    (id) => {
+    async (id) => {
       const applyLocalDelete = () => {
         setState((prev) => {
           const target = prev.projects.find((p) => p.id === id)
@@ -719,34 +995,37 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .deleteProject(id)
-          .then(() => {
-            applyLocalDelete()
-            syncActivities()
-            pushToast('Project deleted', 'info')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to delete project', 'error'))
-        return
+        try {
+          await orbitApi.deleteProject(id)
+          setApiError('')
+          applyLocalDelete()
+          syncActivities()
+          pushToast('Project deleted', 'info')
+          return true
+        } catch (err) {
+          handleMutationError(err, 'Failed to delete project')
+          return false
+        }
       }
 
       applyLocalDelete()
       pushToast('Project deleted', 'info')
+      return true
     },
-    [currentUserMember.id, pushToast, selectedProjectFilter, syncActivities],
+    [currentUserMember.id, handleMutationError, pushToast, selectedProjectFilter, syncActivities],
   )
 
   // --- Task actions ---
   const addTask = useCallback(
-    (payload) => {
+    async (payload) => {
       const cleanTitle = payload.title?.trim()
       if (!cleanTitle) return null
       const resolvedProjectId = payload.projectId || state.projects[0]?.id || ''
       const status = payload.status || 'todo'
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .createTask({
+        try {
+          const created = await orbitApi.createTask({
             projectId: resolvedProjectId,
             title: cleanTitle,
             description: payload.description?.trim() || '',
@@ -755,13 +1034,16 @@ export function OrbitProvider({ children }) {
             dueDate: payload.dueDate === undefined ? getOffsetIsoDate(7) : payload.dueDate,
             assigneeId: payload.assigneeId || currentUserMember.id,
           })
-          .then((created) => {
-            setState((prev) => ({ ...prev, tasks: [created, ...prev.tasks] }))
-            syncActivities()
-            pushToast(`Task "${created.title}" added`)
-          })
-          .catch((err) => pushToast(err.message || 'Failed to create task', 'error'))
-        return null
+          setApiError('')
+          setState((prev) => ({ ...prev, tasks: [created, ...prev.tasks] }))
+          syncActivities()
+          syncNotifications()
+          pushToast(`Task "${created.title}" added`)
+          return created
+        } catch (err) {
+          handleMutationError(err, 'Failed to create task')
+          return null
+        }
       }
 
       const id = makeId('task')
@@ -793,7 +1075,14 @@ export function OrbitProvider({ children }) {
       pushToast(`Task "${newTask.title}" added`)
       return id
     },
-    [currentUserMember.id, pushToast, state.projects, syncActivities],
+    [
+      currentUserMember.id,
+      handleMutationError,
+      pushToast,
+      state.projects,
+      syncActivities,
+      syncNotifications,
+    ],
   )
 
   const moveTask = useCallback(
@@ -836,11 +1125,13 @@ export function OrbitProvider({ children }) {
         orbitApi
           .updateTask(taskId, { status: newStatus })
           .then((updated) => {
+            setApiError('')
             setState((prev) => ({
               ...prev,
               tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
             }))
             syncActivities()
+            syncNotifications()
             pushToast(`Moved to ${statusMeta?.label || newStatus}`)
           })
           .catch((err) => {
@@ -852,19 +1143,26 @@ export function OrbitProvider({ children }) {
                   : t,
               ),
             }))
-            pushToast(err.message || 'Failed to update task status', 'error')
+            handleMutationError(err, 'Failed to update task status')
           })
         return
       }
 
       pushToast(`Moved to ${statusMeta?.label || newStatus}`)
     },
-    [currentUserMember.id, pushToast, state.tasks, syncActivities],
+    [
+      currentUserMember.id,
+      handleMutationError,
+      pushToast,
+      state.tasks,
+      syncActivities,
+      syncNotifications,
+    ],
   )
 
   const updateTask = useCallback(
-    (taskId, updates) => {
-      if (updates.title !== undefined && !updates.title.trim()) return
+    async (taskId, updates) => {
+      if (updates.title !== undefined && !updates.title.trim()) return null
       const cleanUpdates = {
         ...updates,
         ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
@@ -872,18 +1170,23 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .updateTask(taskId, cleanUpdates)
-          .then((updated) => {
-            setState((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
-            }))
-            if (cleanUpdates.status !== undefined) syncActivities()
-            pushToast('Task updated')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to update task', 'error'))
-        return
+        try {
+          const updated = await orbitApi.updateTask(taskId, cleanUpdates)
+          setApiError('')
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === taskId ? updated : t)),
+          }))
+          if (cleanUpdates.status !== undefined) syncActivities()
+          if (cleanUpdates.status !== undefined || cleanUpdates.assigneeId !== undefined) {
+            syncNotifications()
+          }
+          pushToast('Task updated')
+          return updated
+        } catch (err) {
+          handleMutationError(err, 'Failed to update task')
+          return null
+        }
       }
 
       setState((prev) => {
@@ -921,12 +1224,13 @@ export function OrbitProvider({ children }) {
         }
       })
       pushToast('Task updated')
+      return true
     },
-    [currentUserMember.id, pushToast, syncActivities],
+    [currentUserMember.id, handleMutationError, pushToast, syncActivities, syncNotifications],
   )
 
   const deleteTask = useCallback(
-    (taskId) => {
+    async (taskId) => {
       const applyLocalDelete = () => {
         setState((prev) => {
           const target = prev.tasks.find((t) => t.id === taskId)
@@ -948,43 +1252,52 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .deleteTask(taskId)
-          .then(() => {
-            applyLocalDelete()
-            syncActivities()
-            pushToast('Task deleted', 'info')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to delete task', 'error'))
-        return
+        try {
+          await orbitApi.deleteTask(taskId)
+          setApiError('')
+          applyLocalDelete()
+          syncActivities()
+          pushToast('Task deleted', 'info')
+          return true
+        } catch (err) {
+          handleMutationError(err, 'Failed to delete task')
+          return false
+        }
       }
 
       applyLocalDelete()
       pushToast('Task deleted', 'info')
+      return true
     },
-    [currentUserMember.id, pushToast, syncActivities],
+    [currentUserMember.id, handleMutationError, pushToast, syncActivities],
   )
 
   const addTaskComment = useCallback(
-    (taskId, text) => {
+    async (taskId, text) => {
       const clean = text.trim()
-      if (!clean) return
+      if (!clean) return null
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .addTaskComment(taskId, { text: clean, authorId: currentUserMember.id })
-          .then((newComment) => {
-            setState((prev) => ({
-              ...prev,
-              tasks: prev.tasks.map((t) =>
-                t.id === taskId ? { ...t, comments: [...(t.comments || []), newComment] } : t,
-              ),
-            }))
-            syncActivities()
-            pushToast('Comment posted')
+        try {
+          const newComment = await orbitApi.addTaskComment(taskId, {
+            text: clean,
+            authorId: currentUserMember.id,
           })
-          .catch((err) => pushToast(err.message || 'Failed to post comment', 'error'))
-        return
+          setApiError('')
+          setState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((t) =>
+              t.id === taskId ? { ...t, comments: [...(t.comments || []), newComment] } : t,
+            ),
+          }))
+          syncActivities()
+          syncNotifications()
+          pushToast('Comment posted')
+          return newComment
+        } catch (err) {
+          handleMutationError(err, 'Failed to post comment')
+          return null
+        }
       }
 
       setState((prev) => {
@@ -1013,43 +1326,46 @@ export function OrbitProvider({ children }) {
         }
       })
       pushToast('Comment posted')
+      return true
     },
-    [currentUserMember.id, pushToast, syncActivities],
+    [currentUserMember.id, handleMutationError, pushToast, syncActivities, syncNotifications],
   )
 
   // --- Member actions ---
   const addMember = useCallback(
-    (payload) => {
+    async (payload) => {
       const name = payload.name.trim()
       const email = payload.email.trim()
       if (!name || !email) return null
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .createMember({
+        try {
+          const created = await orbitApi.createMember({
             name,
             email,
             role: payload.role || 'Member',
             workspaceIds: payload.workspaceIds || [],
           })
-          .then((created) => {
-            setState((prev) => ({
-              ...prev,
-              members: [...prev.members, created],
-              workspaces: payload.workspaceIds?.length
-                ? prev.workspaces.map((ws) =>
-                    payload.workspaceIds.includes(ws.id)
-                      ? { ...ws, memberIds: [...ws.memberIds, created.id] }
-                      : ws,
-                  )
-                : prev.workspaces,
-            }))
-            ;(payload.workspaceIds || []).forEach((wsId) => refreshWorkspaceMembers(wsId))
-            syncActivities()
-            pushToast(`${created.name} added to team`)
-          })
-          .catch((err) => pushToast(err.message || 'Failed to add member', 'error'))
-        return null
+          setApiError('')
+          setState((prev) => ({
+            ...prev,
+            members: [...prev.members, created],
+            workspaces: payload.workspaceIds?.length
+              ? prev.workspaces.map((ws) =>
+                  payload.workspaceIds.includes(ws.id)
+                    ? { ...ws, memberIds: [...ws.memberIds, created.id] }
+                    : ws,
+                )
+              : prev.workspaces,
+          }))
+          ;(payload.workspaceIds || []).forEach((wsId) => refreshWorkspaceMembers(wsId))
+          syncActivities()
+          pushToast(`${created.name} added to team`)
+          return created
+        } catch (err) {
+          handleMutationError(err, 'Failed to add member')
+          return null
+        }
       }
 
       const id = makeId('m')
@@ -1083,23 +1399,25 @@ export function OrbitProvider({ children }) {
       pushToast(`${name} added to team`)
       return id
     },
-    [currentUserMember.id, pushToast, refreshWorkspaceMembers, syncActivities],
+    [currentUserMember.id, handleMutationError, pushToast, refreshWorkspaceMembers, syncActivities],
   )
 
   const updateMember = useCallback(
-    (memberId, updates) => {
+    async (memberId, updates) => {
       if (apiConnectedRef.current) {
-        orbitApi
-          .updateMember(memberId, updates)
-          .then((updated) => {
-            setState((prev) => ({
-              ...prev,
-              members: prev.members.map((m) => (m.id === memberId ? updated : m)),
-            }))
-            pushToast('Member updated')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to update member', 'error'))
-        return
+        try {
+          const updated = await orbitApi.updateMember(memberId, updates)
+          setApiError('')
+          setState((prev) => ({
+            ...prev,
+            members: prev.members.map((m) => (m.id === memberId ? updated : m)),
+          }))
+          pushToast('Member updated')
+          return updated
+        } catch (err) {
+          handleMutationError(err, 'Failed to update member')
+          return null
+        }
       }
 
       setState((prev) => ({
@@ -1115,15 +1433,16 @@ export function OrbitProvider({ children }) {
         ),
       }))
       pushToast('Member updated')
+      return true
     },
-    [pushToast],
+    [handleMutationError, pushToast],
   )
 
   const removeMember = useCallback(
-    (memberId) => {
+    async (memberId) => {
       if (isAnyWorkspaceOwner(memberId)) {
         pushToast('Cannot remove a workspace owner', 'info')
-        return
+        return false
       }
 
       const applyLocalRemove = () => {
@@ -1165,21 +1484,24 @@ export function OrbitProvider({ children }) {
       }
 
       if (apiConnectedRef.current) {
-        orbitApi
-          .deleteMember(memberId)
-          .then(() => {
-            applyLocalRemove()
-            syncActivities()
-            pushToast('Member removed', 'info')
-          })
-          .catch((err) => pushToast(err.message || 'Failed to remove member', 'error'))
-        return
+        try {
+          await orbitApi.deleteMember(memberId)
+          setApiError('')
+          applyLocalRemove()
+          syncActivities()
+          pushToast('Member removed', 'info')
+          return true
+        } catch (err) {
+          handleMutationError(err, 'Failed to remove member')
+          return false
+        }
       }
 
       applyLocalRemove()
       pushToast('Member removed', 'info')
+      return true
     },
-    [currentUserMember.id, isAnyWorkspaceOwner, pushToast, syncActivities],
+    [currentUserMember.id, handleMutationError, isAnyWorkspaceOwner, pushToast, syncActivities],
   )
 
   // --- Notification & Settings actions ---
@@ -1223,7 +1545,7 @@ export function OrbitProvider({ children }) {
           .updateSettings(updates)
           .then((nextSettings) => {
             setState((prev) => {
-              const targetId = currentUserMember.id === 'm-ts' ? 'm-ts' : null
+              const targetId = currentUserMember.id
               const nextMembers =
                 targetId && (updates.userName || updates.userEmail)
                   ? prev.members.map((m) =>
@@ -1243,6 +1565,17 @@ export function OrbitProvider({ children }) {
                 members: nextMembers,
               }
             })
+            if (updates.userName || updates.userEmail) {
+              setAuthUser((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      fullName: nextSettings.userName,
+                      email: nextSettings.userEmail,
+                    }
+                  : prev,
+              )
+            }
             pushToast('Settings saved')
           })
           .catch((err) => pushToast(err.message || 'Failed to save settings', 'error'))
@@ -1279,20 +1612,23 @@ export function OrbitProvider({ children }) {
     if (apiConnectedRef.current) {
       orbitApi
         .resetDemo()
-        .then(() => {
-          resetClientSessionState()
-          pushToast('Demo data restored. Please sign in again.', 'info')
+        .then(() => orbitApi.fetchBootstrapState())
+        .then((serverState) => {
+          setState(serverState)
+          setSelectedWorkspaceFilter('all')
+          setSelectedProjectFilter('all')
+          pushToast('Demo data restored', 'info')
         })
         .catch((err) => pushToast(err.message || 'Failed to reset demo data', 'error'))
       return
     }
 
     const fresh = createInitialData()
-    setState({ ...fresh, workspaceMembersByWsId: {} })
+    setState({ ...fresh, workspaceMembersByWsId: {}, projectMembersByProjectId: {} })
     setSelectedWorkspaceFilter('all')
     setSelectedProjectFilter('all')
     pushToast('Demo data restored to defaults')
-  }, [pushToast, resetClientSessionState])
+  }, [pushToast])
 
   // --- Computed statistics ---
   const stats = useMemo(() => {
@@ -1315,6 +1651,11 @@ export function OrbitProvider({ children }) {
     authUser,
     authPromptTab,
     setAuthPromptTab,
+    isBootstrapping,
+    apiError,
+    clearApiError,
+    sessionExpiredMessage,
+    clearSessionExpiredMessage,
     loginUser,
     registerUser,
     logoutUser,
@@ -1324,6 +1665,11 @@ export function OrbitProvider({ children }) {
     canManageWorkspace,
     canDeleteWorkspace,
     canManageAnyWorkspace,
+    getProjectRole,
+    canManageProject,
+    canDeleteProject,
+    canEditTasksInProject,
+    canDeleteTasksInProject,
     canDeleteTask,
     isAnyWorkspaceOwner,
     canManageTeamMember,
@@ -1331,6 +1677,10 @@ export function OrbitProvider({ children }) {
     inviteWorkspaceMember,
     updateWorkspaceMemberRole,
     removeWorkspaceMember,
+    refreshProjectMembers,
+    inviteProjectMember,
+    updateProjectMemberRole,
+    removeProjectMember,
     activeTab,
     setActiveTab,
     showLanding,

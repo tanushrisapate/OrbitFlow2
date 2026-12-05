@@ -12,9 +12,17 @@ import {
 export default function ProjectsView() {
   const {
     state,
+    apiMode,
     currentUserMember,
     canManageWorkspace,
     canManageAnyWorkspace,
+    getProjectRole,
+    canManageProject,
+    canDeleteProject,
+    refreshProjectMembers,
+    inviteProjectMember,
+    updateProjectMemberRole,
+    removeProjectMember,
     setActiveTab,
     selectedWorkspaceFilter,
     setSelectedWorkspaceFilter,
@@ -39,6 +47,10 @@ export default function ProjectsView() {
   const [sortBy, setSortBy] = useState('recent')
   const [openMenuId, setOpenMenuId] = useState(null)
   const [modalMode, setModalMode] = useState(null)
+  const [membersModalProjId, setMembersModalProjId] = useState(null)
+  const [inviteMemberId, setInviteMemberId] = useState('')
+  const [inviteRole, setInviteRole] = useState('Member')
+  const [memberActionBusy, setMemberActionBusy] = useState(false)
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(null)
 
   const [name, setName] = useState('')
@@ -46,8 +58,11 @@ export default function ProjectsView() {
   const [workspaceId, setWorkspaceId] = useState(manageableWorkspaces[0]?.id || '')
   const [dueDate, setDueDate] = useState(() => getOffsetIsoDate(14))
   const [symbolIdx, setSymbolIdx] = useState(0)
-  const [memberIds, setMemberIds] = useState(() => [currentUserMember.id])
+  const [memberIds, setMemberIds] = useState(() =>
+    currentUserMember?.id ? [currentUserMember.id] : [],
+  )
   const [formErrors, setFormErrors] = useState({})
+  const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!openMenuId) return
@@ -129,6 +144,39 @@ export default function ProjectsView() {
     })
   }, [enrichedProjects, search, selectedWorkspaceFilter, sortBy, statusFilter])
 
+  const membersModalProj = useMemo(
+    () => state.projects.find((p) => p.id === membersModalProjId) || null,
+    [membersModalProjId, state.projects],
+  )
+
+  const activeRoster = useMemo(() => {
+    if (!membersModalProj) return []
+    const fromApi = state.projectMembersByProjectId?.[membersModalProj.id]
+    if (fromApi && fromApi.length > 0) return fromApi
+    return (membersModalProj.memberIds || [])
+      .map((id) => memberMap[id])
+      .filter(Boolean)
+      .map((m) => ({
+        projectId: membersModalProj.id,
+        memberId: m.id,
+        role: m.id === currentUserMember.id ? 'Owner' : 'Member',
+        name: m.name,
+        initials: m.initials,
+        email: m.email,
+        paletteIndex: m.paletteIndex,
+      }))
+  }, [currentUserMember.id, memberMap, membersModalProj, state.projectMembersByProjectId])
+
+  const invitableMembers = useMemo(() => {
+    if (!membersModalProj) return []
+    const ws = workspaceMap[membersModalProj.workspaceId]
+    const wsMemberSet = ws?.memberIds?.length ? new Set(ws.memberIds) : null
+    const existingIds = new Set(activeRoster.map((m) => m.memberId))
+    return state.members.filter(
+      (m) => !existingIds.has(m.id) && (!wsMemberSet || wsMemberSet.has(m.id)),
+    )
+  }, [activeRoster, membersModalProj, state.members, workspaceMap])
+
   const openCreateModal = () => {
     const defaultWs =
       selectedWorkspaceFilter !== 'all' && canManageWorkspace(selectedWorkspaceFilter)
@@ -139,8 +187,9 @@ export default function ProjectsView() {
     setWorkspaceId(defaultWs)
     setDueDate(getOffsetIsoDate(14))
     setSymbolIdx(0)
-    setMemberIds([currentUserMember.id])
+    setMemberIds(currentUserMember?.id ? [currentUserMember.id] : [])
     setFormErrors({})
+    setSubmitting(false)
     setModalMode({ type: 'create' })
   }
 
@@ -153,18 +202,37 @@ export default function ProjectsView() {
     setSymbolIdx(foundIdx >= 0 ? foundIdx : 0)
     setMemberIds(project.memberIds || [])
     setFormErrors({})
+    setSubmitting(false)
     setModalMode({ type: 'edit', project })
     setOpenMenuId(null)
   }
 
+  const openMembersModal = (project) => {
+    setOpenMenuId(null)
+    setInviteMemberId('')
+    setInviteRole('Member')
+    setMembersModalProjId(project.id)
+    if (apiMode === 'api') {
+      refreshProjectMembers(project.id)
+    }
+  }
+
   const toggleMember = (id) => {
+    const isOwnerChip =
+      modalMode?.type === 'create'
+        ? currentUserMember?.id === id
+        : (state.projectMembersByProjectId?.[modalMode?.project?.id] || []).some(
+            (pm) => pm.memberId === id && pm.role === 'Owner',
+          )
+    if (isOwnerChip) return
     setMemberIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     )
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
+    if (submitting) return
     const errors = {}
     if (!name.trim()) {
       errors.name = 'Project name is required.'
@@ -177,29 +245,58 @@ export default function ProjectsView() {
       return
     }
     const chosen = PROJECT_SYMBOLS[symbolIdx] || PROJECT_SYMBOLS[0]
-    if (modalMode.type === 'create') {
-      addProject({
-        name,
-        description,
-        workspaceId,
-        dueDate,
-        symbol: chosen.symbol,
-        variant: chosen.variant,
-        memberIds,
-      })
-    } else if (modalMode.type === 'edit') {
-      updateProject(modalMode.project.id, {
-        name: name.trim(),
-        description: description.trim(),
-        workspaceId,
-        dueDate,
-        symbol: chosen.symbol,
-        variant: chosen.variant,
-        memberIds,
-      })
+    setFormErrors({})
+    setSubmitting(true)
+    try {
+      if (modalMode.type === 'create') {
+        await addProject({
+          name: name.trim(),
+          description,
+          workspaceId,
+          dueDate,
+          symbol: chosen.symbol,
+          variant: chosen.variant,
+          memberIds,
+        })
+      } else if (modalMode.type === 'edit') {
+        await updateProject(modalMode.project.id, {
+          name: name.trim(),
+          description: description.trim(),
+          workspaceId,
+          dueDate,
+          symbol: chosen.symbol,
+          variant: chosen.variant,
+          memberIds,
+        })
+      }
+      setModalMode(null)
+    } catch (err) {
+      setFormErrors({ server: err?.message || 'Unable to save project.' })
+    } finally {
+      setSubmitting(false)
     }
-    setModalMode(null)
   }
+
+  const handleInviteSubmit = async (e) => {
+    e.preventDefault()
+    if (!membersModalProj || !inviteMemberId) return
+    setMemberActionBusy(true)
+    try {
+      await inviteProjectMember(membersModalProj.id, {
+        memberId: inviteMemberId,
+        role: inviteRole,
+      })
+      setInviteMemberId('')
+      setInviteRole('Member')
+    } catch {
+      // toast handled in context
+    } finally {
+      setMemberActionBusy(false)
+    }
+  }
+
+  const canManageModalProj = membersModalProj ? canManageProject(membersModalProj.id) : false
+  const modalProjRole = membersModalProj ? getProjectRole(membersModalProj.id) : null
 
   return (
     <div>
@@ -312,6 +409,9 @@ export default function ProjectsView() {
           {filtered.map((project) => {
             const ws = workspaceMap[project.workspaceId]
             const members = (project.memberIds || []).map((id) => memberMap[id]).filter(Boolean)
+            const myRole = getProjectRole(project.id)
+            const canEditProj = canManageProject(project.id)
+            const canDelProj = canDeleteProject(project.id)
             return (
               <article
                 key={project.id}
@@ -333,6 +433,9 @@ export default function ProjectsView() {
                   <div className="project-title-row">
                     <h2>{project.name}</h2>
                     {ws && <span className="workspace-chip">{ws.name}</span>}
+                    {myRole && (
+                      <span className={`role-pill-sm ${myRole.toLowerCase()}`}>{myRole}</span>
+                    )}
                   </div>
                   <p>{project.description}</p>
                   <div className="project-meta">
@@ -397,28 +500,36 @@ export default function ProjectsView() {
                         <i className="fa-regular fa-square-check"></i>
                         <span>View Tasks</span>
                       </button>
-                      {canManageWorkspace(project.workspaceId) && (
-                        <>
-                          <button
-                            type="button"
-                            className="popover-item"
-                            onClick={() => openEditModal(project)}
-                          >
-                            <i className="fa-regular fa-pen-to-square"></i>
-                            <span>Edit Project</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="popover-item danger"
-                            onClick={() => {
-                              setOpenMenuId(null)
-                              setConfirmDeleteProject(project)
-                            }}
-                          >
-                            <i className="fa-regular fa-trash-can"></i>
-                            <span>Delete Project</span>
-                          </button>
-                        </>
+                      <button
+                        type="button"
+                        className="popover-item"
+                        onClick={() => openMembersModal(project)}
+                      >
+                        <i className="fa-solid fa-users"></i>
+                        <span>{canEditProj ? 'Manage Members' : 'View Members'}</span>
+                      </button>
+                      {canEditProj && (
+                        <button
+                          type="button"
+                          className="popover-item"
+                          onClick={() => openEditModal(project)}
+                        >
+                          <i className="fa-regular fa-pen-to-square"></i>
+                          <span>Edit Project</span>
+                        </button>
+                      )}
+                      {canDelProj && (
+                        <button
+                          type="button"
+                          className="popover-item danger"
+                          onClick={() => {
+                            setOpenMenuId(null)
+                            setConfirmDeleteProject(project)
+                          }}
+                        >
+                          <i className="fa-regular fa-trash-can"></i>
+                          <span>Delete Project</span>
+                        </button>
                       )}
                     </div>
                   )}
@@ -527,28 +638,204 @@ export default function ProjectsView() {
                       .map((id) => memberMap[id])
                       .filter(Boolean)
                   : state.members
-                ).map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    className={`picker-chip ${memberIds.includes(m.id) ? 'selected' : ''}`}
-                    onClick={() => toggleMember(m.id)}
-                  >
-                    <span>{m.name}</span>
-                  </button>
-                ))}
+                ).map((m) => {
+                  const isOwnerChip =
+                    modalMode.type === 'create'
+                      ? currentUserMember?.id === m.id
+                      : (state.projectMembersByProjectId?.[modalMode.project.id] || []).some(
+                          (pm) => pm.memberId === m.id && pm.role === 'Owner',
+                        )
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      disabled={isOwnerChip}
+                      className={`picker-chip ${memberIds.includes(m.id) ? 'selected' : ''}`}
+                      onClick={() => toggleMember(m.id)}
+                      title={isOwnerChip ? 'Project owner cannot be removed' : m.name}
+                    >
+                      <span>
+                        {m.name}
+                        {isOwnerChip ? ' (Owner)' : ''}
+                      </span>
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
+            {formErrors.server && (
+              <p className="form-error" style={{ marginBottom: 10 }}>
+                {formErrors.server}
+              </p>
+            )}
+
             <div className="modal-footer">
-              <button type="button" className="btn-secondary" onClick={() => setModalMode(null)}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submitting}
+                onClick={() => setModalMode(null)}
+              >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary">
-                {modalMode.type === 'create' ? 'Create Project' : 'Save Changes'}
+              <button type="submit" className="btn-primary" disabled={submitting}>
+                {submitting
+                  ? modalMode.type === 'create'
+                    ? 'Creating...'
+                    : 'Saving...'
+                  : modalMode.type === 'create'
+                    ? 'Create Project'
+                    : 'Save Changes'}
               </button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {membersModalProj && (
+        <Modal
+          title={`Members • ${membersModalProj.name}`}
+          wide
+          onClose={() => setMembersModalProjId(null)}
+        >
+          <div className="ws-members-list">
+            {activeRoster.map((entry) => {
+              const palette =
+                AVATAR_PALETTES[(entry.paletteIndex || 0) % AVATAR_PALETTES.length]
+              const isOwner = entry.role === 'Owner'
+              return (
+                <div key={entry.memberId} className="ws-member-row">
+                  <div className="member-identity">
+                    <span
+                      className="avatar-pill"
+                      style={{ background: palette.bg, color: palette.color }}
+                    >
+                      {entry.initials}
+                    </span>
+                    <div>
+                      <strong>{entry.name}</strong>
+                      <small>{entry.email}</small>
+                    </div>
+                  </div>
+
+                  <div className="ws-member-controls">
+                    {canManageModalProj && !isOwner ? (
+                      <>
+                        <select
+                          className="select-control"
+                          aria-label={`Project role for ${entry.name}`}
+                          value={entry.role}
+                          disabled={memberActionBusy}
+                          onChange={async (e) => {
+                            const nextRole = e.target.value
+                            setMemberActionBusy(true)
+                            try {
+                              await updateProjectMemberRole(
+                                membersModalProj.id,
+                                entry.memberId,
+                                nextRole,
+                              )
+                            } catch {
+                              // toast handled in context
+                            } finally {
+                              setMemberActionBusy(false)
+                            }
+                          }}
+                        >
+                          <option value="Admin">Admin</option>
+                          <option value="Member">Member</option>
+                          <option value="Viewer">Viewer</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          disabled={memberActionBusy}
+                          onClick={async () => {
+                            setMemberActionBusy(true)
+                            try {
+                              await removeProjectMember(membersModalProj.id, entry.memberId)
+                            } catch {
+                              // toast handled in context
+                            } finally {
+                              setMemberActionBusy(false)
+                            }
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </>
+                    ) : (
+                      <span className={`role-pill-sm ${entry.role.toLowerCase()}`}>
+                        {entry.role}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {canManageModalProj && apiMode === 'api' && (
+            <form className="ws-member-invite-form" onSubmit={handleInviteSubmit}>
+              <h4>Add Workspace Member to Project</h4>
+              <div className="ws-invite-row">
+                <select
+                  className="select-control"
+                  aria-label="Select workspace member to add to project"
+                  value={inviteMemberId}
+                  onChange={(e) => setInviteMemberId(e.target.value)}
+                >
+                  <option value="">
+                    {invitableMembers.length === 0
+                      ? 'All workspace members already added'
+                      : 'Choose workspace member...'}
+                  </option>
+                  {invitableMembers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.email})
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  className="select-control"
+                  aria-label="Project role"
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value)}
+                >
+                  <option value="Admin">Admin</option>
+                  <option value="Member">Member</option>
+                  <option value="Viewer">Viewer</option>
+                </select>
+
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={!inviteMemberId || memberActionBusy}
+                >
+                  Add
+                </button>
+              </div>
+            </form>
+          )}
+
+          {!canManageModalProj && (
+            <p className="permission-note" style={{ marginTop: 14 }}>
+              <i className="fa-solid fa-lock"></i> You have {modalProjRole || 'read'} access on
+              this project. Only project Owners and Admins can manage project members and roles.
+            </p>
+          )}
+
+          <div className="modal-footer">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setMembersModalProjId(null)}
+            >
+              Close
+            </button>
+          </div>
         </Modal>
       )}
 

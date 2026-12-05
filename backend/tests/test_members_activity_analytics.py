@@ -144,3 +144,147 @@ def test_notifications_and_settings_sync(authed_client):
     owner = client.get("/api/v1/members/m-ts").json()
     assert owner["name"] == "Tanushri S"
     assert owner["email"] == "tanushri.s@orbitflow.com"
+
+
+def test_user_settings_isolation_and_profile_sync(client, auth_headers_factory):
+    owner_headers = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+    other_headers = auth_headers_factory("isolated.user@orbitflow.com", "Isolated User")
+
+    owner_settings = client.get("/api/v1/settings", headers=owner_headers).json()
+    other_settings = client.get("/api/v1/settings", headers=other_headers).json()
+
+    assert owner_settings["userEmail"] == "tanushri@orbitflow.com"
+    assert owner_settings["userName"] == "Tanushri Sapate"
+    assert other_settings["userEmail"] == "isolated.user@orbitflow.com"
+    assert other_settings["userName"] == "Isolated User"
+    assert other_settings["userRole"] == "Member"
+    assert other_settings["defaultView"] == "kanban"
+
+    # Updating other user's email to an existing member's email is rejected cleanly
+    dup_res = client.patch(
+        "/api/v1/settings",
+        json={"userEmail": "tanushri@orbitflow.com"},
+        headers=other_headers,
+    )
+    assert dup_res.status_code == 400
+
+    # Updating other user's settings mutates only their own record, member, and user profile
+    updated_other = client.patch(
+        "/api/v1/settings",
+        json={
+            "userName": "Isolated Updated",
+            "userEmail": "isolated.updated@orbitflow.com",
+            "defaultView": "list",
+            "showToasts": False,
+            "compactCards": True,
+        },
+        headers=other_headers,
+    )
+    assert updated_other.status_code == 200
+    assert updated_other.json()["userName"] == "Isolated Updated"
+    assert updated_other.json()["userEmail"] == "isolated.updated@orbitflow.com"
+    assert updated_other.json()["defaultView"] == "list"
+    assert updated_other.json()["showToasts"] is False
+    assert updated_other.json()["compactCards"] is True
+
+    # Verify owner's settings and member profile remain completely untouched
+    owner_after = client.get("/api/v1/settings", headers=owner_headers).json()
+    assert owner_after["userName"] == "Tanushri Sapate"
+    assert owner_after["userEmail"] == "tanushri@orbitflow.com"
+    assert owner_after["defaultView"] == "kanban"
+    assert owner_after["showToasts"] is True
+
+    me_other = client.get("/api/v1/auth/me", headers=other_headers).json()
+    assert me_other["fullName"] == "Isolated Updated"
+    assert me_other["email"] == "isolated.updated@orbitflow.com"
+
+
+def test_notifications_are_user_scoped_and_created_dynamically(client, auth_headers_factory):
+    owner_h = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+    aarav_h = auth_headers_factory("aarav@orbitflow.com", "Aarav Anand")
+    outsider_h = auth_headers_factory("fresh.noti@orbitflow.com", "Fresh Noti User")
+
+    # Brand-new user has zero notifications (does not see Tanushri's seeded n-1 / n-2)
+    assert client.get("/api/v1/notifications", headers=outsider_h).json() == []
+
+    # Tanushri's notifications belong only to Tanushri; Aarav cannot mark Tanushri's read
+    owner_notis = client.get("/api/v1/notifications", headers=owner_h).json()
+    assert {n["id"] for n in owner_notis} >= {"n-1", "n-2"}
+    assert (
+        client.patch("/api/v1/notifications/n-1/read", headers=aarav_h).status_code == 403
+    )
+    assert (
+        client.patch("/api/v1/notifications/n-1/read", headers=outsider_h).status_code == 403
+    )
+
+    # Aarav marking all read does not affect Tanushri's unread notifications
+    client.post("/api/v1/notifications/read-all", headers=aarav_h)
+    owner_after_aarav = client.get("/api/v1/notifications", headers=owner_h).json()
+    assert any(not n["read"] for n in owner_after_aarav)
+
+    # 1) Task assignment generates notification for assignee (Aarav)
+    created = client.post(
+        "/api/v1/tasks",
+        json={
+            "projectId": "proj-orbitflow",
+            "title": "Dynamic Noti Task",
+            "assigneeId": "m-aa",
+        },
+        headers=owner_h,
+    )
+    assert created.status_code == 201
+    task_id = created.json()["id"]
+
+    aarav_notis = client.get("/api/v1/notifications", headers=aarav_h).json()
+    assert any(
+        'assigned you to "Dynamic Noti Task"' in n["title"] and not n["read"]
+        for n in aarav_notis
+    )
+
+    # 2) Task reassignment generates notification for new assignee (Riya)
+    riya_h = auth_headers_factory("riya@orbitflow.com", "Riya Singh")
+    assert (
+        client.patch(
+            f"/api/v1/tasks/{task_id}",
+            json={"assigneeId": "m-rs"},
+            headers=owner_h,
+        ).status_code
+        == 200
+    )
+    riya_notis = client.get("/api/v1/notifications", headers=riya_h).json()
+    assert any('assigned you to "Dynamic Noti Task"' in n["title"] for n in riya_notis)
+
+    # 3) Status change by Riya notifies project participants & workspace owner (Tanushri)
+    assert (
+        client.patch(
+            f"/api/v1/tasks/{task_id}",
+            json={"status": "in_progress"},
+            headers=riya_h,
+        ).status_code
+        == 200
+    )
+    owner_notis_after_status = client.get("/api/v1/notifications", headers=owner_h).json()
+    assert any(
+        'moved "Dynamic Noti Task" to In Progress' in n["title"]
+        for n in owner_notis_after_status
+    )
+
+    # 4) Comment by Aarav notifies assignee (Riya) and owner (Tanushri)
+    assert (
+        client.post(
+            f"/api/v1/tasks/{task_id}/comments",
+            json={"text": "Looks ready!"},
+            headers=aarav_h,
+        ).status_code
+        == 201
+    )
+    owner_notis_after_comment = client.get("/api/v1/notifications", headers=owner_h).json()
+    riya_notis_after_comment = client.get("/api/v1/notifications", headers=riya_h).json()
+    assert any(
+        'commented on "Dynamic Noti Task"' in n["title"]
+        for n in owner_notis_after_comment
+    )
+    assert any(
+        'commented on "Dynamic Noti Task"' in n["title"]
+        for n in riya_notis_after_comment
+    )

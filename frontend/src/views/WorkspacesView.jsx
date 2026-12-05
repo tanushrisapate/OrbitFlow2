@@ -35,8 +35,11 @@ export default function WorkspacesView() {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [themeId, setThemeId] = useState('product')
-  const [selectedMemberIds, setSelectedMemberIds] = useState(() => [currentUserMember.id])
+  const [selectedMemberIds, setSelectedMemberIds] = useState(() =>
+    currentUserMember?.id ? [currentUserMember.id] : [],
+  )
   const [formError, setFormError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     if (!openMenuId) return
@@ -110,8 +113,9 @@ export default function WorkspacesView() {
     setName('')
     setDescription('')
     setThemeId('product')
-    setSelectedMemberIds([currentUserMember.id])
+    setSelectedMemberIds(currentUserMember?.id ? [currentUserMember.id] : [])
     setFormError('')
+    setSubmitting(false)
     setModalMode({ type: 'create' })
   }
 
@@ -119,8 +123,11 @@ export default function WorkspacesView() {
     setName(ws.name)
     setDescription(ws.description || '')
     setThemeId(ws.themeId || 'product')
-    setSelectedMemberIds(ws.memberIds || [currentUserMember.id])
+    setSelectedMemberIds(
+      ws.memberIds?.length ? ws.memberIds : currentUserMember?.id ? [currentUserMember.id] : [],
+    )
     setFormError('')
+    setSubmitting(false)
     setModalMode({ type: 'edit', workspace: ws })
     setOpenMenuId(null)
   }
@@ -136,7 +143,10 @@ export default function WorkspacesView() {
   }
 
   const toggleMember = (id) => {
-    if (modalMode?.type === 'edit' && modalMode.workspace.ownerId === id) {
+    const isLockedOwner =
+      (modalMode?.type === 'edit' && modalMode.workspace.ownerId === id) ||
+      (modalMode?.type === 'create' && currentUserMember?.id === id)
+    if (isLockedOwner) {
       return
     }
     setSelectedMemberIds((prev) =>
@@ -144,28 +154,38 @@ export default function WorkspacesView() {
     )
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
-    if (!name.trim()) {
+    if (submitting) return
+    const cleanName = name.trim()
+    if (!cleanName) {
       setFormError('Workspace name is required.')
       return
     }
-    if (modalMode.type === 'create') {
-      addWorkspace({
-        name,
-        description,
-        themeId,
-        memberIds: selectedMemberIds,
-      })
-    } else if (modalMode.type === 'edit') {
-      updateWorkspace(modalMode.workspace.id, {
-        name: name.trim(),
-        description: description.trim(),
-        themeId,
-        memberIds: selectedMemberIds,
-      })
+    setFormError('')
+    setSubmitting(true)
+    try {
+      if (modalMode.type === 'create') {
+        await addWorkspace({
+          name: cleanName,
+          description,
+          themeId,
+          memberIds: selectedMemberIds,
+        })
+      } else if (modalMode.type === 'edit') {
+        await updateWorkspace(modalMode.workspace.id, {
+          name: cleanName,
+          description: description.trim(),
+          themeId,
+          memberIds: selectedMemberIds,
+        })
+      }
+      setModalMode(null)
+    } catch (err) {
+      setFormError(err?.message || 'Failed to save workspace.')
+    } finally {
+      setSubmitting(false)
     }
-    setModalMode(null)
   }
 
   const handleInviteSubmit = async (e) => {
@@ -433,7 +453,8 @@ export default function WorkspacesView() {
               <div className="chip-picker">
                 {state.members.map((m) => {
                   const isOwnerChip =
-                    modalMode.type === 'edit' && modalMode.workspace.ownerId === m.id
+                    (modalMode.type === 'edit' && modalMode.workspace.ownerId === m.id) ||
+                    (modalMode.type === 'create' && currentUserMember?.id === m.id)
                   return (
                     <button
                       key={m.id}
@@ -454,11 +475,22 @@ export default function WorkspacesView() {
             </div>
 
             <div className="modal-footer">
-              <button type="button" className="btn-secondary" onClick={() => setModalMode(null)}>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={submitting}
+                onClick={() => setModalMode(null)}
+              >
                 Cancel
               </button>
-              <button type="submit" className="btn-primary">
-                {modalMode.type === 'create' ? 'Create Workspace' : 'Save Changes'}
+              <button type="submit" className="btn-primary" disabled={submitting}>
+                {submitting
+                  ? modalMode.type === 'create'
+                    ? 'Creating...'
+                    : 'Saving...'
+                  : modalMode.type === 'create'
+                    ? 'Create Workspace'
+                    : 'Save Changes'}
               </button>
             </div>
           </form>

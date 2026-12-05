@@ -4,13 +4,13 @@ from app.models.entities import (
     Member,
     Notification,
     Project,
+    ProjectMember,
     RefreshToken,
     Task,
     User,
     UserSettings,
     Workspace,
     WorkspaceMember,
-    project_members,
 )
 
 __all__ = [
@@ -19,11 +19,11 @@ __all__ = [
     "Member",
     "Notification",
     "Project",
+    "ProjectMember",
     "RefreshToken",
     "Task",
     "User",
     "UserSettings",
     "Workspace",
     "WorkspaceMember",
-    "project_members",
 ]

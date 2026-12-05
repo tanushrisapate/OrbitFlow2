@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.v1.router import api_router
+from app.api.v1.router import build_api_router
 from app.core.config import get_settings
 from app.core.database import Base, SessionLocal, engine
 from app.core.exceptions import register_exception_handlers
@@ -40,9 +40,10 @@ def create_app(init_db_on_startup: bool = True) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Accept"],
+        expose_headers=["X-Total-Count"],
     )
 
-    app.include_router(api_router, prefix=settings.api_v1_prefix)
+    app.include_router(build_api_router(settings), prefix=settings.api_v1_prefix)
     register_exception_handlers(app)
 
     @app.get("/health", response_model=HealthResponse, tags=["Health"])

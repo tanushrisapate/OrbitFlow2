@@ -2428,7 +2428,7 @@ button {
 .modal-card {
   width: 100%;
   max-width: 540px;
-  max-height: 90vh;
+  max-height: calc(100vh - 40px);
   overflow-y: auto;
   background: white;
   border-radius: 16px;
@@ -2445,7 +2445,12 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
+  position: sticky;
+  top: -22px;
+  background: white;
+  padding: 4px 0 10px;
+  z-index: 2;
 }
 
 .modal-header h3 {
@@ -2472,6 +2477,13 @@ button {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 18px;
+  margin-bottom: -22px;
+  padding: 14px 0 22px;
+  position: sticky;
+  bottom: -22px;
+  background: white;
+  border-top: 1px solid var(--border-color);
+  z-index: 2;
 }
 
 .modal-footer-split {
@@ -2844,9 +2856,38 @@ button {
     padding: 18px 16px;
   }
 
+  .modal-footer {
+    margin-bottom: -18px;
+    padding: 12px 0 18px;
+    bottom: -18px;
+  }
+
   .modal-footer,
   .modal-footer-right {
     flex-wrap: wrap;
+  }
+
+  .task-list-view {
+    overflow-x: auto;
+  }
+
+  .task-table {
+    min-width: 620px;
+  }
+
+  .ws-invite-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ws-member-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .ws-member-actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 
   .toast-container {
@@ -2978,6 +3019,24 @@ button {
   color: #546158;
 }
 
+.role-pill-sm.viewer {
+  background: #eef2f7;
+  color: #4a5568;
+}
+
+.readonly-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 10px;
+  background: #eef2f7;
+  border: 1px solid #d7e0eb;
+  color: #364152;
+  font-size: 0.84rem;
+}
+
 .ws-members-list {
   display: flex;
   flex-direction: column;
@@ -3034,5 +3093,111 @@ button {
   border: 1px solid var(--border-color);
   padding: 6px 12px;
   border-radius: 999px;
+}
+
+/* ==========================================
+   LOADING SKELETONS & API ERROR BANNER
+   ========================================== */
+
+@keyframes orbitShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton-line,
+.skeleton-pill,
+.skeleton-card,
+.skeleton-panel {
+  background: linear-gradient(90deg, #edf2ed 25%, #f7faf7 50%, #edf2ed 75%);
+  background-size: 200% 100%;
+  animation: orbitShimmer 1.4s ease-in-out infinite;
+  border-radius: 10px;
+}
+
+.skeleton-line {
+  height: 14px;
+}
+
+.skeleton-line.lg {
+  height: 24px;
+}
+
+.skeleton-line.sm {
+  height: 12px;
+}
+
+.skeleton-pill {
+  width: 120px;
+  height: 36px;
+  border-radius: 999px;
+}
+
+.skeleton-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.skeleton-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.skeleton-card {
+  height: 98px;
+  border-radius: 16px;
+}
+
+.skeleton-panel {
+  height: 260px;
+  border-radius: 18px;
+}
+
+.api-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  background: #fdf0ef;
+  border: 1px solid #f2c4c0;
+  color: #9e2a20;
+  font-size: 0.85rem;
+}
+
+.api-error-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.api-error-dismiss {
+  border: none;
+  background: transparent;
+  color: #9e2a20;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.api-error-dismiss:hover {
+  background: rgba(158, 42, 32, 0.1);
+}
+
+@media (max-width: 720px) {
+  .skeleton-stats-grid {
+    grid-template-columns: 1fr;
+  }
 }
 

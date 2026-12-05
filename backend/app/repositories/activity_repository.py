@@ -1,4 +1,4 @@
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from app.models import Activity
 from app.repositories.base import BaseRepository
@@ -15,11 +15,35 @@ class ActivityRepository(BaseRepository):
         actor_ids: set[str] | None = None,
         activity_type: str | None = None,
         q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[Activity]:
-        stmt = select(Activity).order_by(Activity.created_at.desc())
+        items, _ = self.list_all_with_total(
+            project_id=project_id,
+            project_ids=project_ids,
+            actor_ids=actor_ids,
+            activity_type=activity_type,
+            q=q,
+            limit=limit,
+            offset=offset,
+        )
+        return items
+
+    def list_all_with_total(
+        self,
+        *,
+        project_id: str | None = None,
+        project_ids: set[str] | None = None,
+        actor_ids: set[str] | None = None,
+        activity_type: str | None = None,
+        q: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[Activity], int]:
+        stmt = select(Activity)
         if project_ids is not None:
             if not project_ids and not actor_ids:
-                return []
+                return [], 0
             clauses = []
             if project_ids:
                 clauses.append(Activity.project_id.in_(project_ids))
@@ -39,4 +63,10 @@ class ActivityRepository(BaseRepository):
                     Activity.comment_text.ilike(pattern),
                 )
             )
-        return list(self.db.scalars(stmt))
+        total = int(self.db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+        ordered = stmt.order_by(Activity.created_at.desc())
+        if offset > 0:
+            ordered = ordered.offset(offset)
+        if limit is not None:
+            ordered = ordered.limit(limit)
+        return list(self.db.scalars(ordered)), total

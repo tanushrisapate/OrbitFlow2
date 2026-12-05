@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     refresh_cookie_path: str = "/api/v1/auth"
     auth_rate_limit_max_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_timeout: int = 30
+    db_pool_recycle: int = 1800
     auto_seed_demo: bool = True
 
     model_config = SettingsConfigDict(
@@ -44,6 +48,10 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @property
+    def is_development(self) -> bool:
+        return self.app_env.strip().lower() in {"development", "dev", "local", "test"}
 
     @property
     def cors_origin_list(self) -> list[str]:

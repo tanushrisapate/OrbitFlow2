@@ -18,6 +18,7 @@ router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
 @router.get("", response_model=list[TaskResponse])
 def list_tasks(
+    response: Response,
     project_id: str | None = Query(default=None, alias="projectId"),
     task_status: TaskStatus | None = Query(default=None, alias="status"),
     priority: TaskPriority | None = Query(default=None),
@@ -26,20 +27,40 @@ def list_tasks(
     q: str | None = Query(default=None),
     sort_by: TaskSortBy = Query(default="recent", alias="sortBy"),
     sort_order: SortOrder = Query(default="desc", alias="sortOrder"),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     actor_member_id: str = Depends(get_current_member_id),
     service: TaskService = Depends(get_task_service),
 ) -> list[Task]:
-    return service.list_tasks(
-        project_id=project_id,
-        task_status=task_status,
-        priority=priority,
-        assignee_id=assignee_id,
-        overdue=overdue,
-        q=q,
-        sort_by=sort_by,
-        sort_order=sort_order,
-        actor_member_id=actor_member_id,
-    )
+    if hasattr(service, "list_tasks_paginated"):
+        items, total = service.list_tasks_paginated(
+            project_id=project_id,
+            task_status=task_status,
+            priority=priority,
+            assignee_id=assignee_id,
+            overdue=overdue,
+            q=q,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            actor_member_id=actor_member_id,
+            limit=limit,
+            offset=offset,
+        )
+    else:
+        items = service.list_tasks(
+            project_id=project_id,
+            task_status=task_status,
+            priority=priority,
+            assignee_id=assignee_id,
+            overdue=overdue,
+            q=q,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            actor_member_id=actor_member_id,
+        )
+        total = len(items)
+    response.headers["X-Total-Count"] = str(total)
+    return items
 
 
 @router.post("", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)

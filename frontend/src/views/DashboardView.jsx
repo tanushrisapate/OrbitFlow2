@@ -300,7 +300,10 @@ export default function DashboardView() {
                       <strong>{actor?.name || 'Team Member'}</strong> {item.message}
                       <small>
                         {item.detail}
-                        {project ? ` • ${project.name}` : ''}
+                        {project &&
+                        item.detail?.trim().toLowerCase() !== project.name.trim().toLowerCase()
+                          ? ` • ${project.name}`
+                          : ''}
                       </small>
                     </div>
                     <span className="mini-activity-time">
@@ -328,14 +331,31 @@ export default function DashboardView() {
           {scopedProjects.length === 0 ? (
             <div className="empty-box">
               <i className="fa-regular fa-folder-open"></i>
-              <h4>No projects in this scope</h4>
-              <p>Create a project or switch the workspace filter above.</p>
+              <h4>
+                {state.workspaces.length === 0
+                  ? 'Create your first workspace'
+                  : 'No projects in this scope'}
+              </h4>
+              <p>
+                {state.workspaces.length === 0
+                  ? 'Start by creating a workspace to organize projects, team members, and tasks.'
+                  : 'Create a project or switch the workspace filter above.'}
+              </p>
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => setActiveTab('projects')}
+                onClick={() =>
+                  setActiveTab(state.workspaces.length === 0 ? 'workspaces' : 'projects')
+                }
               >
-                <i className="fa-regular fa-folder"></i> Go to Projects
+                <i
+                  className={
+                    state.workspaces.length === 0
+                      ? 'fa-solid fa-table-cells-large'
+                      : 'fa-regular fa-folder'
+                  }
+                ></i>{' '}
+                {state.workspaces.length === 0 ? 'Go to Workspaces' : 'Go to Projects'}
               </button>
             </div>
           ) : (

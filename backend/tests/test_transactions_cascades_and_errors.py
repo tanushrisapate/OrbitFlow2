@@ -1,5 +1,9 @@
+from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from app.core.config import get_settings
+from app.core.database import get_db
+from app.main import create_app
 from app.models import Comment, Notification, Task, Workspace
 from app.seed import seed_demo_data
 
@@ -65,6 +69,7 @@ def test_cascade_deletes_comments_notifications_and_member_set_null(authed_clien
         db.add(
             Notification(
                 id="n-cascade-test",
+                recipient_id="m-ts",
                 title="Project alert",
                 time="Now",
                 read=False,
@@ -119,14 +124,37 @@ def test_transaction_rollback_and_seed_idempotency(authed_client, db_session_fac
         assert len(list(db.scalars(select(Workspace)))) == 6
 
 
-def test_unknown_routes_and_demo_reset(authed_client, auth_headers_factory):
+def test_unknown_routes_and_demo_reset(authed_client, auth_headers_factory, db_session_factory):
     client = authed_client
     # Unknown route returns standardized 404 JSON
     missing = client.get("/api/v1/nonexistent-endpoint")
     assert missing.status_code == 404
     assert missing.json() == {"detail": "Not Found"}
 
-    # Mutate settings & add workspace, then reset demo data
+    # Create a separate user with private data that must NOT be affected by demo reset
+    other_headers = auth_headers_factory("other.owner@orbitflow.com", "Other Owner")
+    other_ws = client.post(
+        "/api/v1/workspaces",
+        json={"name": "Other Private WS"},
+        headers=other_headers,
+    ).json()
+    other_proj = client.post(
+        "/api/v1/projects",
+        json={"workspaceId": other_ws["id"], "name": "Other Private Project"},
+        headers=other_headers,
+    ).json()
+    other_task = client.post(
+        "/api/v1/tasks",
+        json={"projectId": other_proj["id"], "title": "Other Private Task"},
+        headers=other_headers,
+    ).json()
+    client.patch(
+        "/api/v1/settings",
+        json={"defaultView": "list"},
+        headers=other_headers,
+    )
+
+    # Mutate owner settings & add workspace, then reset demo data
     client.post("/api/v1/workspaces", json={"name": "Temporary Before Reset"})
     client.patch("/api/v1/settings", json={"defaultView": "list"})
 
@@ -134,10 +162,67 @@ def test_unknown_routes_and_demo_reset(authed_client, auth_headers_factory):
     assert reset_res.status_code == 200
     assert reset_res.json()["defaultView"] == "kanban"
 
-    # Re-authenticate after full demo reset
-    client.headers.update(
-        auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
-    )
+    # Owner's workspaces and settings are restored
     workspaces = client.get("/api/v1/workspaces").json()
     assert all(w["name"] != "Temporary Before Reset" for w in workspaces)
     assert len(workspaces) == 5
+
+    # Other user's data and non-owner seeded ws-research remain completely intact
+    assert (
+        client.get(f"/api/v1/workspaces/{other_ws['id']}", headers=other_headers).status_code
+        == 200
+    )
+    assert (
+        client.get(f"/api/v1/projects/{other_proj['id']}", headers=other_headers).status_code
+        == 200
+    )
+    assert (
+        client.get(f"/api/v1/tasks/{other_task['id']}", headers=other_headers).status_code
+        == 200
+    )
+    other_settings = client.get("/api/v1/settings", headers=other_headers).json()
+    assert other_settings["defaultView"] == "list"
+
+    with db_session_factory() as db:
+        assert db.get(Workspace, "ws-research") is not None
+
+
+def test_demo_reset_requires_owner_and_disabled_in_production(
+    client, auth_headers_factory, db_session_factory, monkeypatch
+):
+    member_h = auth_headers_factory("aarav@orbitflow.com", "Aarav Anand")
+    admin_h = auth_headers_factory("neha@orbitflow.com", "Neha Kulkarni")
+    outsider_h = auth_headers_factory("no.ws@orbitflow.com", "No Workspace User")
+
+    for headers in (member_h, admin_h, outsider_h):
+        res = client.post("/api/v1/settings/reset-demo", headers=headers)
+        assert res.status_code == 403
+
+    # In production, the reset-demo endpoint is removed/disabled (404)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "prod-secret-key-at-least-32-chars-long-123456")
+    monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
+    get_settings.cache_clear()
+    try:
+        prod_app = create_app(init_db_on_startup=False)
+
+        def override_db():
+            db = db_session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        prod_app.dependency_overrides[get_db] = override_db
+        with TestClient(prod_app) as prod_client:
+            owner_h = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+            # /settings still works in production, /settings/reset-demo does not exist
+            assert prod_client.get("/api/v1/settings", headers=owner_h).status_code == 200
+            prod_reset = prod_client.post(
+                "/api/v1/settings/reset-demo", headers=owner_h
+            )
+            assert prod_reset.status_code == 404
+            route_paths = {getattr(r, "path", "") for r in prod_app.routes}
+            assert "/api/v1/settings/reset-demo" not in route_paths
+    finally:
+        get_settings.cache_clear()

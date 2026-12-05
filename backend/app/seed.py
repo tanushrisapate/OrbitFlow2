@@ -10,13 +10,13 @@ from app.models import (
     Member,
     Notification,
     Project,
+    ProjectMember,
     RefreshToken,
     Task,
     User,
     UserSettings,
     Workspace,
     WorkspaceMember,
-    project_members,
 )
 
 DEFAULT_OWNER_ID = "m-ts"
@@ -39,87 +39,111 @@ def offset_iso_date(days_offset: int) -> str:
     return (date.today() + timedelta(days=days_offset)).isoformat()
 
 
-def seed_demo_data(db: Session) -> None:
-    """Seed initial demo records when the database has no members yet."""
-    existing_member = db.scalar(select(Member.id).limit(1))
-    if existing_member is not None:
-        return
+def _demo_member_specs() -> list[dict]:
+    return [
+        {
+            "id": "m-ts",
+            "name": "Tanushri Sapate",
+            "initials": "TS",
+            "email": "tanushri@orbitflow.com",
+            "role": "Admin",
+            "palette_index": 0,
+        },
+        {
+            "id": "m-rs",
+            "name": "Riya Singh",
+            "initials": "RS",
+            "email": "riya@orbitflow.com",
+            "role": "Member",
+            "palette_index": 1,
+        },
+        {
+            "id": "m-aa",
+            "name": "Aarav Anand",
+            "initials": "AA",
+            "email": "aarav@orbitflow.com",
+            "role": "Member",
+            "palette_index": 2,
+        },
+        {
+            "id": "m-nk",
+            "name": "Neha Kulkarni",
+            "initials": "NK",
+            "email": "neha@orbitflow.com",
+            "role": "Admin",
+            "palette_index": 3,
+        },
+        {
+            "id": "m-ap",
+            "name": "Aditya Patil",
+            "initials": "AP",
+            "email": "aditya@orbitflow.com",
+            "role": "Member",
+            "palette_index": 4,
+        },
+        {
+            "id": "m-ps",
+            "name": "Priya Sharma",
+            "initials": "PS",
+            "email": "priya@orbitflow.com",
+            "role": "Member",
+            "palette_index": 5,
+        },
+    ]
 
+
+def _ws_memberships(
+    ws_id: str, owner_id: str, member_ids: list[str], members: dict[str, Member]
+) -> list[WorkspaceMember]:
+    return [
+        WorkspaceMember(
+            workspace_id=ws_id,
+            member_id=mid,
+            role=(
+                "Owner"
+                if mid == owner_id
+                else "Admin"
+                if members[mid].role == "Admin"
+                else "Member"
+            ),
+        )
+        for mid in member_ids
+        if mid in members
+    ]
+
+
+def _proj_memberships(
+    proj_id: str, owner_id: str, member_ids: list[str], members: dict[str, Member]
+) -> list[ProjectMember]:
+    ordered_ids = [owner_id, *[mid for mid in member_ids if mid != owner_id]]
+    return [
+        ProjectMember(
+            id=make_id("pm"),
+            project_id=proj_id,
+            member_id=mid,
+            role=(
+                "Owner"
+                if mid == owner_id
+                else "Admin"
+                if members[mid].role == "Admin"
+                else "Member"
+            ),
+        )
+        for mid in ordered_ids
+        if mid in members
+    ]
+
+
+def _seed_owner_demo_slice(
+    db: Session, members: dict[str, Member], *, include_global_noti: bool = True
+) -> None:
+    """Seed workspaces, projects, tasks, comments, activities, notifications, and settings for DEFAULT_OWNER_ID."""
     now = datetime.now(timezone.utc)
     mins_ago = lambda m: now - timedelta(minutes=m)
     hours_ago = lambda h: now - timedelta(hours=h)
     days_ago = lambda d: now - timedelta(days=d)
 
-    members = {
-        "m-ts": Member(
-            id="m-ts",
-            name="Tanushri Sapate",
-            initials="TS",
-            email="tanushri@orbitflow.com",
-            role="Admin",
-            palette_index=0,
-        ),
-        "m-rs": Member(
-            id="m-rs",
-            name="Riya Singh",
-            initials="RS",
-            email="riya@orbitflow.com",
-            role="Member",
-            palette_index=1,
-        ),
-        "m-aa": Member(
-            id="m-aa",
-            name="Aarav Anand",
-            initials="AA",
-            email="aarav@orbitflow.com",
-            role="Member",
-            palette_index=2,
-        ),
-        "m-nk": Member(
-            id="m-nk",
-            name="Neha Kulkarni",
-            initials="NK",
-            email="neha@orbitflow.com",
-            role="Admin",
-            palette_index=3,
-        ),
-        "m-ap": Member(
-            id="m-ap",
-            name="Aditya Patil",
-            initials="AP",
-            email="aditya@orbitflow.com",
-            role="Member",
-            palette_index=4,
-        ),
-        "m-ps": Member(
-            id="m-ps",
-            name="Priya Sharma",
-            initials="PS",
-            email="priya@orbitflow.com",
-            role="Member",
-            palette_index=5,
-        ),
-    }
-    db.add_all(members.values())
-    db.flush()
-
-    def _ws_memberships(ws_id: str, owner_id: str, member_ids: list[str]) -> list[WorkspaceMember]:
-        return [
-            WorkspaceMember(
-                workspace_id=ws_id,
-                member_id=mid,
-                role=(
-                    "Owner"
-                    if mid == owner_id
-                    else "Admin"
-                    if members[mid].role == "Admin"
-                    else "Member"
-                ),
-            )
-            for mid in member_ids
-        ]
-
-    workspaces = [
+    owner_workspaces = [
         Workspace(
             id="ws-product",
             owner_id="m-ts",
@@ -128,7 +152,10 @@ def seed_demo_data(db: Session) -> None:
             theme_id="product",
             created_at=days_ago(30),
             memberships=_ws_memberships(
-                "ws-product", "m-ts", ["m-ts", "m-rs", "m-aa", "m-nk", "m-ap", "m-ps"]
+                "ws-product",
+                "m-ts",
+                ["m-ts", "m-rs", "m-aa", "m-nk", "m-ap", "m-ps"],
+                members,
             ),
         ),
         Workspace(
@@ -138,7 +165,9 @@ def seed_demo_data(db: Session) -> None:
             description="Smart analytics, automation experiments, and model benchmarks.",
             theme_id="ai",
             created_at=days_ago(24),
-            memberships=_ws_memberships("ws-ai", "m-ts", ["m-ts", "m-aa", "m-nk", "m-rs"]),
+            memberships=_ws_memberships(
+                "ws-ai", "m-ts", ["m-ts", "m-aa", "m-nk", "m-rs"], members
+            ),
         ),
         Workspace(
             id="ws-hackathon",
@@ -147,16 +176,9 @@ def seed_demo_data(db: Session) -> None:
             description="Rapid prototypes, pitch decks, and weekend build sprints.",
             theme_id="hackathon",
             created_at=days_ago(18),
-            memberships=_ws_memberships("ws-hackathon", "m-ts", ["m-ts", "m-nk", "m-ps", "m-ap"]),
-        ),
-        Workspace(
-            id="ws-research",
-            owner_id="m-rs",
-            name="Research",
-            description="User interviews, usability studies, and workflow findings.",
-            theme_id="research",
-            created_at=days_ago(15),
-            memberships=_ws_memberships("ws-research", "m-rs", ["m-rs", "m-aa", "m-ps"]),
+            memberships=_ws_memberships(
+                "ws-hackathon", "m-ts", ["m-ts", "m-nk", "m-ps", "m-ap"], members
+            ),
         ),
         Workspace(
             id="ws-placement",
@@ -165,7 +187,9 @@ def seed_demo_data(db: Session) -> None:
             description="DSA practice, mock interviews, and portfolio reviews.",
             theme_id="placement",
             created_at=days_ago(12),
-            memberships=_ws_memberships("ws-placement", "m-ts", ["m-ts", "m-aa", "m-nk", "m-ap"]),
+            memberships=_ws_memberships(
+                "ws-placement", "m-ts", ["m-ts", "m-aa", "m-nk", "m-ap"], members
+            ),
         ),
         Workspace(
             id="ws-personal",
@@ -174,10 +198,12 @@ def seed_demo_data(db: Session) -> None:
             description="Personal reading list, habit goals, and side projects.",
             theme_id="personal",
             created_at=days_ago(9),
-            memberships=_ws_memberships("ws-personal", "m-ts", ["m-ts"]),
+            memberships=_ws_memberships("ws-personal", "m-ts", ["m-ts"], members),
         ),
     ]
-    db.add_all(workspaces)
+    for ws in owner_workspaces:
+        if db.get(Workspace, ws.id) is None:
+            db.add(ws)
     db.flush()
 
     projects = [
@@ -190,7 +216,9 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-globe",
             variant="green",
             created_at=days_ago(14),
-            members=[members[k] for k in ["m-aa", "m-rs", "m-ps", "m-nk"]],
+            memberships=_proj_memberships(
+                "proj-website", "m-ts", ["m-ts", "m-aa", "m-rs", "m-ps", "m-nk"], members
+            ),
         ),
         Project(
             id="proj-orbitflow",
@@ -201,7 +229,9 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-diagram-project",
             variant="green",
             created_at=days_ago(11),
-            members=[members[k] for k in ["m-ts", "m-nk", "m-rs"]],
+            memberships=_proj_memberships(
+                "proj-orbitflow", "m-ts", ["m-ts", "m-nk", "m-rs", "m-aa"], members
+            ),
         ),
         Project(
             id="proj-mobile",
@@ -212,7 +242,9 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-mobile-screen-button",
             variant="yellow",
             created_at=days_ago(10),
-            members=[members[k] for k in ["m-ps", "m-rs", "m-ap"]],
+            memberships=_proj_memberships(
+                "proj-mobile", "m-ts", ["m-ts", "m-ps", "m-rs", "m-ap"], members
+            ),
         ),
         Project(
             id="proj-onboarding",
@@ -223,7 +255,9 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-rocket",
             variant="green",
             created_at=days_ago(8),
-            members=[members[k] for k in ["m-aa", "m-ps", "m-rs"]],
+            memberships=_proj_memberships(
+                "proj-onboarding", "m-ts", ["m-ts", "m-aa", "m-ps", "m-rs"], members
+            ),
         ),
         Project(
             id="proj-aidash",
@@ -234,7 +268,9 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-wand-magic-sparkles",
             variant="yellow",
             created_at=days_ago(6),
-            members=[members[k] for k in ["m-ts", "m-aa", "m-nk"]],
+            memberships=_proj_memberships(
+                "proj-aidash", "m-ts", ["m-ts", "m-aa", "m-nk"], members
+            ),
         ),
         Project(
             id="proj-fitcheck",
@@ -245,10 +281,18 @@ def seed_demo_data(db: Session) -> None:
             symbol="fa-solid fa-dumbbell",
             variant="green",
             created_at=days_ago(5),
-            members=[members[k] for k in ["m-ts", "m-ps", "m-ap"]],
+            memberships=_proj_memberships(
+                "proj-fitcheck", "m-ts", ["m-ts", "m-ps", "m-ap"], members
+            ),
         ),
     ]
-    db.add_all(projects)
+    for proj in projects:
+        if db.get(Project, proj.id) is None:
+            db.add(proj)
+    db.flush()
+
+    def _assignee(mid: str) -> str | None:
+        return mid if mid in members else DEFAULT_OWNER_ID if DEFAULT_OWNER_ID in members else None
 
     tasks = [
         Task(
@@ -259,7 +303,7 @@ def seed_demo_data(db: Session) -> None:
             status="todo",
             priority="high",
             due_date=offset_iso_date(6),
-            assignee_id="m-aa",
+            assignee_id=_assignee("m-aa"),
             created_at=days_ago(7),
         ),
         Task(
@@ -270,7 +314,7 @@ def seed_demo_data(db: Session) -> None:
             status="in_progress",
             priority="high",
             due_date=offset_iso_date(-6),
-            assignee_id="m-nk",
+            assignee_id=_assignee("m-nk"),
             created_at=days_ago(8),
         ),
         Task(
@@ -281,7 +325,7 @@ def seed_demo_data(db: Session) -> None:
             status="review",
             priority="medium",
             due_date=offset_iso_date(7),
-            assignee_id="m-rs",
+            assignee_id=_assignee("m-rs"),
             created_at=days_ago(4),
         ),
         Task(
@@ -292,7 +336,7 @@ def seed_demo_data(db: Session) -> None:
             status="done",
             priority="high",
             due_date=offset_iso_date(-3),
-            assignee_id="m-ts",
+            assignee_id=_assignee("m-ts"),
             created_at=days_ago(6),
             completed_at=days_ago(0),
         ),
@@ -304,7 +348,7 @@ def seed_demo_data(db: Session) -> None:
             status="in_progress",
             priority="high",
             due_date=offset_iso_date(2),
-            assignee_id="m-nk",
+            assignee_id=_assignee("m-nk"),
             created_at=days_ago(4),
         ),
         Task(
@@ -315,35 +359,40 @@ def seed_demo_data(db: Session) -> None:
             status="in_progress",
             priority="high",
             due_date=offset_iso_date(-5),
-            assignee_id="m-ap",
+            assignee_id=_assignee("m-ap"),
             created_at=days_ago(7),
         ),
     ]
-    db.add_all(tasks)
+    for task in tasks:
+        if db.get(Task, task.id) is None:
+            db.add(task)
+    db.flush()
 
     comments = [
         Comment(
             id="c-1",
             task_id="task-1",
-            author_id="m-ts",
+            author_id=_assignee("m-ts"),
             text="Make sure the green CTA contrast passes accessibility checks.",
             created_at=hours_ago(18),
         ),
         Comment(
             id="c-2",
             task_id="task-4",
-            author_id="m-aa",
+            author_id=_assignee("m-aa"),
             text="Looks good! Please also add the mobile menu.",
             created_at=hours_ago(4),
         ),
     ]
-    db.add_all(comments)
+    for comment in comments:
+        if db.get(Comment, comment.id) is None:
+            db.add(comment)
 
     activities = [
         Activity(
             id="act-1",
             type="status",
-            actor_id="m-rs",
+            actor_id=_assignee("m-rs"),
             project_id="proj-website",
             task_id="task-4",
             message="updated task status to In Progress",
@@ -353,7 +402,7 @@ def seed_demo_data(db: Session) -> None:
         Activity(
             id="act-2",
             type="comment",
-            actor_id="m-aa",
+            actor_id=_assignee("m-aa"),
             project_id="proj-website",
             task_id="task-4",
             message="commented on a task",
@@ -364,7 +413,7 @@ def seed_demo_data(db: Session) -> None:
         Activity(
             id="act-4",
             type="complete",
-            actor_id="m-ts",
+            actor_id=_assignee("m-ts"),
             project_id="proj-orbitflow",
             task_id="task-10",
             message="completed a task",
@@ -372,11 +421,14 @@ def seed_demo_data(db: Session) -> None:
             created_at=hours_ago(9),
         ),
     ]
-    db.add_all(activities)
+    for act in activities:
+        if db.get(Activity, act.id) is None:
+            db.add(act)
 
     notifications = [
         Notification(
             id="n-1",
+            recipient_id=DEFAULT_OWNER_ID,
             title='Aarav Anand commented on "Build navbar component"',
             time="4h ago",
             read=False,
@@ -384,29 +436,129 @@ def seed_demo_data(db: Session) -> None:
             project_id="proj-website",
             created_at=hours_ago(4),
         ),
-        Notification(
-            id="n-2",
-            title="2 tasks are past their due date",
-            time="Today",
-            read=False,
-            target_tab="tasks",
-            project_id="all",
-            created_at=hours_ago(2),
-        ),
     ]
-    db.add_all(notifications)
+    if include_global_noti:
+        notifications.append(
+            Notification(
+                id="n-2",
+                recipient_id=DEFAULT_OWNER_ID,
+                title="2 tasks are past their due date",
+                time="Today",
+                read=False,
+                target_tab="tasks",
+                project_id="all",
+                created_at=hours_ago(2),
+            )
+        )
+    for noti in notifications:
+        if db.get(Notification, noti.id) is None:
+            db.add(noti)
 
-    db.add(
-        UserSettings(
-            id=1,
-            user_name="Tanushri Sapate",
-            user_email="tanushri@orbitflow.com",
-            user_role="Workspace Owner",
-            default_view="kanban",
-            show_toasts=True,
-            compact_cards=False,
+    existing_settings = db.scalar(
+        select(UserSettings).where(UserSettings.member_id == DEFAULT_OWNER_ID)
+    )
+    if existing_settings is None:
+        db.add(
+            UserSettings(
+                member_id=DEFAULT_OWNER_ID,
+                user_name="Tanushri Sapate",
+                user_email="tanushri@orbitflow.com",
+                user_role="Workspace Owner",
+                default_view="kanban",
+                show_toasts=True,
+                compact_cards=False,
+            )
+        )
+
+
+def seed_demo_data(db: Session) -> None:
+    """Seed initial demo records when the database has no members yet."""
+    existing_member = db.scalar(select(Member.id).limit(1))
+    if existing_member is not None:
+        return
+
+    members = {spec["id"]: Member(**spec) for spec in _demo_member_specs()}
+    db.add_all(members.values())
+    db.flush()
+
+    days_ago = lambda d: datetime.now(timezone.utc) - timedelta(days=d)
+    research_ws = Workspace(
+        id="ws-research",
+        owner_id="m-rs",
+        name="Research",
+        description="User interviews, usability studies, and workflow findings.",
+        theme_id="research",
+        created_at=days_ago(15),
+        memberships=_ws_memberships("ws-research", "m-rs", ["m-rs", "m-aa", "m-ps"], members),
+    )
+    db.add(research_ws)
+    db.flush()
+
+    _seed_owner_demo_slice(db, members, include_global_noti=True)
+    db.commit()
+
+
+def reset_member_demo_data(db: Session, actor_member_id: str) -> None:
+    """Reset only the calling owner's workspaces, activities, and settings without affecting other users."""
+    owned_workspaces = list(
+        db.scalars(select(Workspace).where(Workspace.owner_id == actor_member_id))
+    )
+    owned_ws_ids = [ws.id for ws in owned_workspaces]
+    owned_proj_ids = (
+        list(db.scalars(select(Project.id).where(Project.workspace_id.in_(owned_ws_ids))))
+        if owned_ws_ids
+        else []
+    )
+
+    if owned_proj_ids:
+        db.execute(delete(Notification).where(Notification.project_id.in_(owned_proj_ids)))
+        db.execute(delete(Activity).where(Activity.project_id.in_(owned_proj_ids)))
+
+    db.execute(
+        delete(Activity).where(
+            Activity.project_id.is_(None),
+            Activity.actor_id == actor_member_id,
         )
     )
+
+    for ws in owned_workspaces:
+        db.delete(ws)
+    db.flush()
+
+    db.execute(delete(UserSettings).where(UserSettings.member_id == actor_member_id))
+    db.execute(delete(Notification).where(Notification.recipient_id == actor_member_id))
+    db.flush()
+
+    if actor_member_id == DEFAULT_OWNER_ID:
+        members: dict[str, Member] = {}
+        for spec in _demo_member_specs():
+            existing = db.get(Member, spec["id"])
+            if existing is None:
+                email_taken = db.scalar(
+                    select(Member.id).where(Member.email == spec["email"])
+                )
+                if email_taken is None:
+                    existing = Member(**spec)
+                    db.add(existing)
+            elif spec["id"] == DEFAULT_OWNER_ID:
+                email_taken = db.scalar(
+                    select(Member.id).where(
+                        Member.email == spec["email"], Member.id != DEFAULT_OWNER_ID
+                    )
+                )
+                existing.name = spec["name"]
+                existing.initials = spec["initials"]
+                if email_taken is None:
+                    existing.email = spec["email"]
+                    user = db.scalar(select(User).where(User.member_id == DEFAULT_OWNER_ID))
+                    if user is not None:
+                        user.full_name = spec["name"]
+                        user.email = spec["email"]
+            if existing is not None:
+                members[spec["id"]] = existing
+        db.flush()
+        _seed_owner_demo_slice(db, members, include_global_noti=False)
+
     db.commit()
 
 
@@ -416,7 +568,7 @@ def reset_demo_data(db: Session) -> None:
     db.execute(delete(User))
     db.execute(delete(Comment))
     db.execute(delete(Task))
-    db.execute(delete(project_members))
+    db.execute(delete(ProjectMember))
     db.execute(delete(Project))
     db.execute(delete(WorkspaceMember))
     db.execute(delete(Workspace))
