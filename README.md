@@ -31,9 +31,10 @@ The application follows a layered backend architecture with separate API, servic
 ### 2. Project Management
 - Create, update, and delete projects.
 - Associate projects with workspaces.
+- Assign project-specific members and roles (`Owner`, `Admin`, `Member`, `Viewer`).
 - Track project status and progress.
 - Filter projects by workspace and status.
-- View projects based on the user's workspace permissions.
+- Restrict project visibility and actions by workspace and project membership.
 
 ### 3. Task Management
 - Create, edit, and delete tasks.
@@ -62,7 +63,9 @@ The application follows a layered backend architecture with separate API, servic
 
 ### 5. Role-Based Access Control (RBAC)
 
-Orbit Flow uses workspace-level roles to control what members can do.
+Orbit Flow enforces two independent authorization layers on the backend:
+
+#### Workspace Roles (`WorkspaceMember`)
 
 | Permission | Owner | Admin | Member |
 |---|:---:|:---:|:---:|
@@ -71,14 +74,21 @@ Orbit Flow uses workspace-level roles to control what members can do.
 | Delete workspace | Yes | No | No |
 | Manage workspace members | Yes | Yes | No |
 | Create projects | Yes | Yes | No |
-| Edit projects | Yes | Yes | No |
-| Delete projects | Yes | Yes | No |
-| View tasks | Yes | Yes | Yes |
-| Create and edit tasks | Yes | Yes | Yes |
-| Delete tasks | Yes | Yes | No |
-| Add comments | Yes | Yes | Yes |
 
-Permissions are enforced by the backend, not just by hiding frontend controls.
+#### Project-Level Roles (`ProjectMember`)
+
+Each workspace member can hold a different role per project (`Owner`, `Admin`, `Member`, or `Viewer`), independently of their role in other projects. Workspace membership is required before project access is granted.
+
+| Permission | Owner | Admin | Member | Viewer |
+|---|:---:|:---:|:---:|:---:|
+| View project, tasks, comments, analytics | Yes | Yes | Yes | Yes |
+| Create and update tasks | Yes | Yes | Yes | No |
+| Add task comments | Yes | Yes | Yes | No |
+| Edit project and manage project members/roles | Yes | Yes | No | No |
+| Delete tasks | Yes | Yes | No | No |
+| Delete project | Yes | No | No | No |
+
+Permissions are enforced by the backend (`AuthorizationService`), not just by hiding frontend controls.
 
 ### 6. Dashboard and Analytics
 - Overview of projects and tasks.
@@ -123,6 +133,7 @@ Permissions are enforced by the backend, not just by hiding frontend controls.
 | Authentication | JWT |
 | Password Hashing | Argon2id |
 | Testing | Pytest |
+| End-to-End Testing | Playwright |
 | Frontend Linting | Oxlint |
 | API Communication | REST API, JSON |
 
@@ -199,28 +210,32 @@ The application includes the following core entities:
 
 | Entity | Responsibility |
 |---|---|
-| User | Authentication identity and account information |
+| User | Authentication identity, email verification status (`is_verified`, `verified_at`), and account info |
 | Member | Workspace and team participation profile |
 | Workspace | Top-level organization of work |
-| WorkspaceMember | Workspace membership and role association |
+| WorkspaceMember | Workspace membership and workspace role association |
 | Project | Projects belonging to workspaces |
+| ProjectMember | Per-project membership and project-specific role (`Owner`, `Admin`, `Member`, `Viewer`) |
 | Task | Individual units of work |
 | Comment | Discussions associated with tasks |
 | Activity | Records of application activity |
-| Notification | User notifications |
-| Settings | User preferences |
+| Notification | User-scoped notifications |
+| UserSettings | Per-user preferences and profile sync |
 | RefreshToken | Hashed refresh-token records and revocation state |
+| EmailVerificationToken | Single-use SHA-256 hashed email verification tokens and expiry |
+| PasswordResetToken | Single-use SHA-256 hashed password reset tokens and expiry |
 
 ### Important Relationships
 
 - A workspace contains multiple projects.
-- A project contains multiple tasks.
+- A project contains multiple tasks and per-project `ProjectMember` role assignments.
 - A task can have multiple comments.
-- Users have separate authentication identities and member profiles.
-- Members can participate in multiple workspaces.
-- WorkspaceMember connects members to workspaces and stores their roles.
+- Users have separate authentication identities (`User`) and team profiles (`Member`); invited `Member` records are only linked after email verification.
+- Members can participate in multiple workspaces with independent workspace and project roles.
+- `WorkspaceMember` connects members to workspaces and stores their workspace roles.
 - A workspace has an owner.
-- Refresh tokens are stored as hashes rather than raw token values.
+- Notifications and settings are scoped per user.
+- Refresh, verification, and password reset tokens are stored as SHA-256 hashes rather than raw token values.
 
 Database changes are managed through version-controlled Alembic migrations.
 
@@ -264,10 +279,15 @@ OrbitFlow2/
 │   └── .env.example
 │
 ├── frontend/
+│   ├── e2e/
+│   │   └── orbitflow.spec.js
 │   ├── src/
 │   │   ├── api/
 │   │   │   └── orbitApi.js
 │   │   ├── components/
+│   │   │   ├── AuthScreen.jsx
+│   │   │   ├── AuthRecoveryScreens.jsx
+│   │   │   └── ...
 │   │   ├── context/
 │   │   │   └── OrbitContext.jsx
 │   │   ├── data/
@@ -277,13 +297,20 @@ OrbitFlow2/
 │   │   └── main.jsx
 │   │
 │   ├── package.json
+│   ├── playwright.config.js
 │   ├── vite.config.js
 │   └── .env.example
 │
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+│
 ├── docs/
-│   └── api-contract.md
+│   ├── api-contract.md
+│   └── production-security.md
 │
 ├── .gitignore
+├── .env.example
 └── README.md
 ```
 
@@ -473,6 +500,7 @@ Run commands from the `frontend/` directory.
 | `npm run build` | Generate the production build |
 | `npm run preview` | Preview the production build |
 | `npm run lint` | Run Oxlint |
+| `npm run test:e2e` | Run Playwright end-to-end tests |
 
 ### Backend
 
@@ -529,13 +557,13 @@ The REST API is versioned under:
 
 | Module | Responsibility |
 |---|---|
-| `/projects` | Project management |
+| `/projects` | Project management and per-project member/role assignment (`/projects/{projectId}/members`) |
 | `/tasks` | Task management and comments |
 | `/members` | Member directory and management |
 | `/activities` | Activity tracking |
 | `/analytics` | Dashboard and project analytics |
-| `/notifications` | User notifications |
-| `/settings` | User settings and demo reset |
+| `/notifications` | User-scoped notifications |
+| `/settings` | User-scoped settings (plus development-only `/reset-demo`) |
 
 For complete request schemas, response formats, and endpoint details, see [`docs/api-contract.md`](docs/api-contract.md).
 
@@ -543,35 +571,31 @@ For complete request schemas, response formats, and endpoint details, see [`docs
 
 ## Testing
 
-Orbit Flow uses Pytest for backend testing.
+Orbit Flow uses Pytest for backend testing, Oxlint + Vite for frontend verification, and Playwright for browser end-to-end tests.
 
-The backend test suite covers:
+The automated test suites cover:
 
-- Authentication and registration.
-- Password hashing and validation.
-- JWT access-token validation.
-- Refresh-token rotation and replay detection.
-- Workspace membership and role permissions.
-- Project and task operations.
-- Comment operations.
-- Cross-workspace access isolation.
-- Repository and service behavior.
-- Database relationships and transaction behavior.
+- Registration, mandatory email verification, invited `Member` isolation, and anti-enumeration resend flow.
+- Forgot password and reset password single-use tokens, session revocation, and password rejection.
+- Password hashing (Argon2id), JWT validation, HttpOnly refresh-token rotation, replay detection, and sliding-window rate limiting.
+- Workspace-level and project-level RBAC (`Owner`, `Admin`, `Member`, `Viewer`) and cross-tenant IDOR isolation.
+- Project, task, and comment CRUD, analytics, user-scoped notifications/settings, and zero-workspace onboarding.
+- Production hardening config validation (TLS/SSL SMTP, `FRONTEND_BASE_URL`, `CORS_ORIGINS`, `SameSite=None; Secure` cookies).
+- Alembic migration upgrades/downgrades and PostgreSQL persistence.
 
 ### Latest Verification
 
 | Check | Result |
 |---|---|
-| Backend tests against PostgreSQL 17 | 29 passed |
-| Frontend lint | 0 warnings, 0 errors |
-| Frontend production build | Passed |
-| Browser smoke tests | Passed |
-| Session restoration | Passed |
-| User switching | Passed |
-| Workspace isolation | Passed |
-| Owner/Member permission checks | Passed |
+| Backend tests (`pytest -v` on SQLite) | 46 passed |
+| Backend tests (`pytest -v` on PostgreSQL 17) | 46 passed |
+| Alembic migrations (`upgrade` / `downgrade` / `check`) | Passed (`33ad0be21921 (head)`) |
+| Frontend lint (`oxlint`) | 0 warnings, 0 errors |
+| Frontend production build (`vite build`) | Passed |
+| Playwright E2E suite (`npm run test:e2e`, Chromium) | 2 passed |
+| GitHub Actions CI (`OrbitFlow2 CI`) | Passed on `0ddec13` |
 
-*These results describe the latest reported development verification. They are not a claim of a complete production security audit.*
+*These results describe the latest executed development and CI verification prior to this README update.*
 
 ---
 

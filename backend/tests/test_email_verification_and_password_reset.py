@@ -464,3 +464,219 @@ def test_alembic_migration_backfills_existing_users_and_proxy_rate_limit(
         eng2.dispose()
     finally:
         get_settings.cache_clear()
+
+
+def test_smtp_provider_real_delivery_and_edge_cases(db_session_factory):
+    from email import policy
+    from email.parser import BytesParser
+    import re
+    import socketserver
+    import threading
+    from fastapi.testclient import TestClient
+    from app.core.database import get_db
+    from app.main import create_app
+    from app.services import SMTPEmailProvider
+
+    received_messages: list[dict] = []
+
+    class _MiniSMTPHandler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            self.wfile.write(b"220 orbitflow.local ESMTP\r\n")
+            mail_from = ""
+            rcpt_to: list[str] = []
+            while True:
+                line = self.rfile.readline()
+                if not line:
+                    break
+                cmd = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                upper = cmd.upper()
+                if upper.startswith("EHLO"):
+                    self.wfile.write(b"250-orbitflow.local\r\n250 AUTH PLAIN LOGIN\r\n")
+                elif upper.startswith("HELO"):
+                    self.wfile.write(b"250 orbitflow.local\r\n")
+                elif upper.startswith("AUTH PLAIN"):
+                    self.wfile.write(b"235 2.7.0 Authentication successful\r\n")
+                elif upper.startswith("AUTH LOGIN"):
+                    self.wfile.write(b"334 VXNlcm5hbWU6\r\n")
+                    self.rfile.readline()
+                    self.wfile.write(b"334 UGFzc3dvcmQ6\r\n")
+                    self.rfile.readline()
+                    self.wfile.write(b"235 2.7.0 Authentication successful\r\n")
+                elif upper.startswith("MAIL FROM:"):
+                    mail_from = cmd[10:].strip()
+                    self.wfile.write(b"250 2.1.0 Ok\r\n")
+                elif upper.startswith("RCPT TO:"):
+                    rcpt_to.append(cmd[8:].strip())
+                    self.wfile.write(b"250 2.1.5 Ok\r\n")
+                elif upper == "DATA":
+                    self.wfile.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                    body_lines: list[bytes] = []
+                    while True:
+                        data_line = self.rfile.readline()
+                        if not data_line or data_line in (b".\r\n", b".\n"):
+                            break
+                        if data_line.startswith(b".."):
+                            data_line = data_line[1:]
+                        body_lines.append(data_line)
+                    raw_bytes = b"".join(body_lines)
+                    parsed = BytesParser(policy=policy.default).parsebytes(raw_bytes)
+                    received_messages.append(
+                        {"from": mail_from, "rcpt": rcpt_to, "mime": parsed}
+                    )
+                    self.wfile.write(b"250 2.0.0 Ok: queued\r\n")
+                elif upper == "QUIT":
+                    self.wfile.write(b"221 2.0.0 Bye\r\n")
+                    break
+                else:
+                    self.wfile.write(b"250 Ok\r\n")
+
+    class _ReusableSMTPServer(socketserver.ThreadingTCPServer):
+        allow_reuse_address = True
+
+    server = _ReusableSMTPServer(("127.0.0.1", 0), _MiniSMTPHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        smtp_settings = Settings(
+            app_env="development",
+            email_provider="smtp",
+            email_from="no-reply@orbitflow.example.com",
+            email_from_name="Orbit Flow",
+            smtp_host="127.0.0.1",
+            smtp_port=port,
+            smtp_username="smtp-user",
+            smtp_password="smtp-test-password",
+            smtp_use_tls=False,
+            smtp_use_ssl=False,
+            frontend_base_url="http://localhost:5173",
+        )
+        smtp_app = create_app(init_db_on_startup=False)
+        smtp_app.state.email_provider = SMTPEmailProvider(smtp_settings)
+
+        def override_get_db():
+            db = db_session_factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        smtp_app.dependency_overrides[get_db] = override_get_db
+        with TestClient(smtp_app) as smtp_client:
+            # 1. Invalid email validation
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/register",
+                    json={
+                        "fullName": "Bad Email",
+                        "email": "not-an-email",
+                        "password": "StrongPassword123!",
+                    },
+                ).status_code
+                == 422
+            )
+
+            # 2. Registration sends real MIME verification email via SMTP
+            reg = smtp_client.post(
+                "/api/v1/auth/register",
+                json={
+                    "fullName": "SMTP Verifier",
+                    "email": "smtp_user@example.com",
+                    "password": "StrongPassword123!",
+                },
+            )
+            assert reg.status_code == 201
+            assert len(received_messages) == 1
+            verify_mime = received_messages[0]["mime"]
+            assert verify_mime["To"] == "smtp_user@example.com"
+            assert "Verify your Orbit Flow email" in verify_mime["Subject"]
+            text_part = verify_mime.get_body(preferencelist=("plain",)).get_content()
+            html_part = verify_mime.get_body(preferencelist=("html",)).get_content()
+            assert "Verify Email Address" in html_part
+            verify_match = re.search(r"/verify-email\?token=([A-Za-z0-9_-]+)", text_part)
+            assert verify_match is not None
+            verify_token = verify_match.group(1)
+
+            # 3. Invalid token rejected; valid verification link succeeds; reuse rejected
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/verify-email",
+                    json={"token": "invalid-token-value-123456"},
+                ).status_code
+                == 400
+            )
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/verify-email",
+                    json={"token": verify_token},
+                ).status_code
+                == 200
+            )
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/verify-email",
+                    json={"token": verify_token},
+                ).status_code
+                == 400
+            )
+
+            # 4. Forgot password for unknown email returns 200 without sending SMTP mail
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/forgot-password",
+                    json={"email": "unknown_user@example.com"},
+                ).status_code
+                == 200
+            )
+            assert len(received_messages) == 1
+
+            # 5. Forgot password sends real MIME reset email; reset works and blocks reuse/old pass
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/forgot-password",
+                    json={"email": "smtp_user@example.com"},
+                ).status_code
+                == 200
+            )
+            assert len(received_messages) == 2
+            reset_mime = received_messages[1]["mime"]
+            assert reset_mime["To"] == "smtp_user@example.com"
+            assert "Reset your Orbit Flow password" in reset_mime["Subject"]
+            reset_text = reset_mime.get_body(preferencelist=("plain",)).get_content()
+            reset_match = re.search(r"/reset-password\?token=([A-Za-z0-9_-]+)", reset_text)
+            assert reset_match is not None
+            reset_token = reset_match.group(1)
+
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/reset-password",
+                    json={"token": reset_token, "newPassword": "UpdatedPassword123!"},
+                ).status_code
+                == 200
+            )
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/reset-password",
+                    json={"token": reset_token, "newPassword": "AnotherPassword123!"},
+                ).status_code
+                == 400
+            )
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "smtp_user@example.com", "password": "StrongPassword123!"},
+                ).status_code
+                == 401
+            )
+            assert (
+                smtp_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "smtp_user@example.com", "password": "UpdatedPassword123!"},
+                ).status_code
+                == 200
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
