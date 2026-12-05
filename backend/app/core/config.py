@@ -16,6 +16,13 @@ WEAK_SECRET_VALUES = {
     "orbitflow-dev-secret-key-change-in-production",
 }
 
+WEAK_RESEND_KEY_VALUES = {
+    "",
+    "re_your_api_key",
+    "replace-with-resend-api-key",
+    "changeme",
+}
+
 
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables or .env."""
@@ -41,17 +48,11 @@ class Settings(BaseSettings):
     frontend_base_url: str = "http://localhost:5173"
     email_verification_expire_hours: int = 24
     password_reset_expire_minutes: int = 20
-    email_provider: Literal["local", "memory", "smtp"] = "local"
+    email_provider: Literal["local", "memory", "resend"] = "local"
     email_local_outbox_dir: str = str(BASE_DIR / ".dev_emails")
+    resend_api_key: str = ""
     email_from: str = "no-reply@orbitflow.local"
     email_from_name: str = "Orbit Flow"
-    smtp_host: str = ""
-    smtp_port: int = 587
-    smtp_username: str = ""
-    smtp_password: str = ""
-    smtp_use_tls: bool = True
-    smtp_use_ssl: bool = False
-    smtp_timeout_seconds: int = 10
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_timeout: int = 30
@@ -114,17 +115,17 @@ class Settings(BaseSettings):
                 raise ValueError("SameSite=None requires Secure=True cookies.")
             if self.auto_seed_demo is True:
                 raise ValueError("AUTO_SEED_DEMO must be disabled in production.")
-            if self.email_provider != "smtp":
+            if self.email_provider != "resend":
                 raise ValueError(
-                    "EMAIL_PROVIDER must be set to 'smtp' in production."
+                    "EMAIL_PROVIDER must be set to 'resend' in production."
                 )
-            if not self.smtp_host.strip() or not self.email_from.strip():
+            if self.resend_api_key.strip() in WEAK_RESEND_KEY_VALUES:
                 raise ValueError(
-                    "SMTP_HOST and EMAIL_FROM must be configured in production."
+                    "RESEND_API_KEY must be configured with a valid API key in production."
                 )
-            if not (self.smtp_use_tls or self.smtp_use_ssl):
+            if not self.email_from.strip():
                 raise ValueError(
-                    "SMTP_USE_TLS or SMTP_USE_SSL must be enabled in production."
+                    "EMAIL_FROM must be configured in production."
                 )
             parsed_frontend = urlparse(self.frontend_base_url.strip())
             frontend_origin = (

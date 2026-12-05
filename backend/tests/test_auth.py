@@ -365,8 +365,8 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
             cors_origins="https://app.orbitflow.com",
             frontend_base_url="https://app.orbitflow.com",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.com",
         )
     with pytest.raises(ValueError, match="CORS_ORIGINS"):
@@ -376,8 +376,8 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
             cors_origins="*",
             frontend_base_url="https://app.orbitflow.com",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.com",
         )
 

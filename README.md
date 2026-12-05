@@ -58,7 +58,7 @@ The application follows a layered backend architecture with separate API, servic
 - Forgot password and reset password flow with `20` minute single-use hashed tokens and full refresh-session revocation.
 - Password hashing using Argon2id.
 - JWT-based access authentication with short-lived access tokens and HttpOnly refresh-token rotation + replay detection.
-- Configurable email provider abstraction (`local` development file outbox or production `smtp` over TLS/SSL).
+- Configurable email provider abstraction (`local` development file outbox or production `resend` HTTPS API via official Resend Python SDK).
 - Auth endpoint sliding-window rate limiting across registration, verification, login, refresh, and password recovery.
 
 ### 5. Role-Based Access Control (RBAC)
@@ -399,7 +399,7 @@ EMAIL_VERIFICATION_EXPIRE_HOURS=24
 PASSWORD_RESET_EXPIRE_MINUTES=20
 ```
 
-In development, `EMAIL_PROVIDER=local` writes verification and password-reset emails as JSON files to `backend/.dev_emails/` without logging tokens. You can also test real SMTP delivery locally by setting `EMAIL_PROVIDER=smtp` against a local SMTP catcher such as Mailpit (`SMTP_HOST=localhost`, `SMTP_PORT=1025`, `SMTP_USE_TLS=false`). In production (`APP_ENV=production`), `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, and `EMAIL_FROM` are required.
+In development, `EMAIL_PROVIDER=local` writes verification and password-reset emails as JSON files to `backend/.dev_emails/` without logging tokens. In production (`APP_ENV=production`), `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, and `EMAIL_FROM` are required so transactional emails are sent over HTTPS via the Resend API.
 
 Replace the example credentials and secret with your local values.
 
@@ -580,7 +580,7 @@ The automated test suites cover:
 - Password hashing (Argon2id), JWT validation, HttpOnly refresh-token rotation, replay detection, and sliding-window rate limiting.
 - Workspace-level and project-level RBAC (`Owner`, `Admin`, `Member`, `Viewer`) and cross-tenant IDOR isolation.
 - Project, task, and comment CRUD, analytics, user-scoped notifications/settings, and zero-workspace onboarding.
-- Production hardening config validation (TLS/SSL SMTP, `FRONTEND_BASE_URL`, `CORS_ORIGINS`, `SameSite=None; Secure` cookies).
+- Production hardening config validation (Resend HTTPS config, `FRONTEND_BASE_URL`, `CORS_ORIGINS`, `SameSite=None; Secure` cookies).
 - Alembic migration upgrades/downgrades and PostgreSQL persistence.
 
 ### Latest Verification
@@ -611,7 +611,7 @@ Security is enforced at the backend level:
 - Workspace-level and project-level RBAC are enforced by centralized backend authorization services.
 - Environment secrets are kept outside version control (`backend/.env`, `frontend/.env.local`, `backend/.dev_emails/`).
 
-For production deployment configuration (required environment variables, SMTP TLS setup, least-privilege PostgreSQL roles, and backup/recovery guidance), see [`docs/production-security.md`](docs/production-security.md).
+For production deployment configuration (required environment variables, Resend HTTPS email setup, least-privilege PostgreSQL roles, and backup/recovery guidance), see [`docs/production-security.md`](docs/production-security.md).
 
 ---
 

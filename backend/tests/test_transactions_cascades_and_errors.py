@@ -205,8 +205,8 @@ def test_demo_reset_requires_owner_and_disabled_in_production(
     monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
     monkeypatch.setenv("FRONTEND_BASE_URL", "https://orbitflow.example.com")
     monkeypatch.setenv("AUTO_SEED_DEMO", "false")
-    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
-    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("EMAIL_PROVIDER", "resend")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_prod_key_123456")
     monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
     get_settings.cache_clear()
     try:

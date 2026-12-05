@@ -246,8 +246,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             cors_origins="https://orbitflow.example.com",
             frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=True,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="REFRESH_COOKIE_SECURE"):
@@ -258,8 +258,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
             refresh_cookie_secure=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="EMAIL_PROVIDER"):
@@ -271,28 +271,37 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             auto_seed_demo=False,
             email_provider="local",
         )
-    with pytest.raises(ValueError, match="SMTP_HOST"):
+    with pytest.raises(ValueError, match="RESEND_API_KEY"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
             frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="",
+            email_provider="resend",
+            resend_api_key="",
         )
-    with pytest.raises(ValueError, match="SMTP_USE_TLS"):
+    with pytest.raises(ValueError, match="RESEND_API_KEY"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
             frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_your_api_key",
             email_from="no-reply@orbitflow.example.com",
-            smtp_use_tls=False,
-            smtp_use_ssl=False,
+        )
+    with pytest.raises(ValueError, match="EMAIL_FROM"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
+            email_from="",
         )
     with pytest.raises(ValueError, match="FRONTEND_BASE_URL"):
         Settings(
@@ -301,8 +310,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             cors_origins="https://orbitflow.example.com",
             frontend_base_url="http://localhost:5173",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="CORS_ORIGINS"):
@@ -312,8 +321,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             cors_origins="https://orbitflow.example.com",
             frontend_base_url="https://evil.example.com",
             auto_seed_demo=False,
-            email_provider="smtp",
-            smtp_host="smtp.example.com",
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.example.com",
         )
 
@@ -322,8 +331,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
     monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
     monkeypatch.setenv("FRONTEND_BASE_URL", "https://orbitflow.example.com")
     monkeypatch.setenv("AUTO_SEED_DEMO", "false")
-    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
-    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("EMAIL_PROVIDER", "resend")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_prod_key_123456")
     monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
     get_settings.cache_clear()
     try:

@@ -233,7 +233,7 @@ class AuthService:
         try:
             self._create_and_send_verification(user)
         except EmailDeliveryError:
-            # Roll back and keep generic response so SMTP errors never reveal account existence.
+            # Roll back and keep generic response so email delivery errors never reveal account existence.
             self.user_repo.db.rollback()
             logger.warning("Verification email delivery failed during resend request.")
             return MessageResponse(detail=RESEND_VERIFICATION_MESSAGE)

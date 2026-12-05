@@ -341,7 +341,7 @@ def test_cross_user_token_misuse_and_email_provider_failure(
     # Provider failure during register rolls back user cleanly and returns 503
     class _FailingProvider:
         def send(self, _message):
-            raise EmailDeliveryError("SMTP unreachable")
+            raise EmailDeliveryError("Email provider unreachable")
 
     client.app.state.email_provider = _FailingProvider()
     fail_reg = client.post(
@@ -466,94 +466,63 @@ def test_alembic_migration_backfills_existing_users_and_proxy_rate_limit(
         get_settings.cache_clear()
 
 
-def test_smtp_provider_real_delivery_and_edge_cases(db_session_factory):
-    from email import policy
-    from email.parser import BytesParser
+def test_resend_provider_mocked_sdk_delivery_and_edge_cases(
+    db_session_factory, monkeypatch
+):
     import re
-    import socketserver
-    import threading
     from fastapi.testclient import TestClient
+    import pytest
+    import resend
+    from resend.exceptions import ResendError
+    from app.core.config import get_settings
     from app.core.database import get_db
     from app.main import create_app
-    from app.services import SMTPEmailProvider
+    from app.services import EmailMessage, ResendEmailProvider, build_email_provider
 
-    received_messages: list[dict] = []
+    sent_calls: list[dict] = []
 
-    class _MiniSMTPHandler(socketserver.StreamRequestHandler):
-        def handle(self) -> None:
-            self.wfile.write(b"220 orbitflow.local ESMTP\r\n")
-            mail_from = ""
-            rcpt_to: list[str] = []
-            while True:
-                line = self.rfile.readline()
-                if not line:
-                    break
-                cmd = line.decode("utf-8", errors="replace").rstrip("\r\n")
-                upper = cmd.upper()
-                if upper.startswith("EHLO"):
-                    self.wfile.write(b"250-orbitflow.local\r\n250 AUTH PLAIN LOGIN\r\n")
-                elif upper.startswith("HELO"):
-                    self.wfile.write(b"250 orbitflow.local\r\n")
-                elif upper.startswith("AUTH PLAIN"):
-                    self.wfile.write(b"235 2.7.0 Authentication successful\r\n")
-                elif upper.startswith("AUTH LOGIN"):
-                    self.wfile.write(b"334 VXNlcm5hbWU6\r\n")
-                    self.rfile.readline()
-                    self.wfile.write(b"334 UGFzc3dvcmQ6\r\n")
-                    self.rfile.readline()
-                    self.wfile.write(b"235 2.7.0 Authentication successful\r\n")
-                elif upper.startswith("MAIL FROM:"):
-                    mail_from = cmd[10:].strip()
-                    self.wfile.write(b"250 2.1.0 Ok\r\n")
-                elif upper.startswith("RCPT TO:"):
-                    rcpt_to.append(cmd[8:].strip())
-                    self.wfile.write(b"250 2.1.5 Ok\r\n")
-                elif upper == "DATA":
-                    self.wfile.write(b"354 End data with <CR><LF>.<CR><LF>\r\n")
-                    body_lines: list[bytes] = []
-                    while True:
-                        data_line = self.rfile.readline()
-                        if not data_line or data_line in (b".\r\n", b".\n"):
-                            break
-                        if data_line.startswith(b".."):
-                            data_line = data_line[1:]
-                        body_lines.append(data_line)
-                    raw_bytes = b"".join(body_lines)
-                    parsed = BytesParser(policy=policy.default).parsebytes(raw_bytes)
-                    received_messages.append(
-                        {"from": mail_from, "rcpt": rcpt_to, "mime": parsed}
-                    )
-                    self.wfile.write(b"250 2.0.0 Ok: queued\r\n")
-                elif upper == "QUIT":
-                    self.wfile.write(b"221 2.0.0 Bye\r\n")
-                    break
-                else:
-                    self.wfile.write(b"250 Ok\r\n")
+    def _fake_resend_send(params, options=None):
+        sent_calls.append({"api_key": resend.api_key, "params": dict(params)})
+        return {"id": f"re_msg_{len(sent_calls)}"}
 
-    class _ReusableSMTPServer(socketserver.ThreadingTCPServer):
-        allow_reuse_address = True
+    monkeypatch.setattr(resend.Emails, "send", _fake_resend_send)
 
-    server = _ReusableSMTPServer(("127.0.0.1", 0), _MiniSMTPHandler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-
-    try:
-        smtp_settings = Settings(
+    # Misconfigured Resend provider fails cleanly without invoking SDK
+    unconfigured = ResendEmailProvider(
+        Settings(
             app_env="development",
-            email_provider="smtp",
+            email_provider="resend",
+            resend_api_key="",
+            email_from="no-reply@orbitflow.example.com",
+        )
+    )
+    with pytest.raises(EmailDeliveryError):
+        unconfigured.send(
+            EmailMessage(
+                to="user@example.com",
+                subject="Test",
+                text_body="Hello",
+                html_body="<p>Hello</p>",
+            )
+        )
+    assert sent_calls == []
+
+    monkeypatch.setenv("FRONTEND_BASE_URL", "https://app.orbitflow.example.com")
+    get_settings.cache_clear()
+    try:
+        resend_settings = Settings(
+            app_env="development",
+            email_provider="resend",
+            resend_api_key="re_mock_sdk_key_123456",
             email_from="no-reply@orbitflow.example.com",
             email_from_name="Orbit Flow",
-            smtp_host="127.0.0.1",
-            smtp_port=port,
-            smtp_username="smtp-user",
-            smtp_password="smtp-test-password",
-            smtp_use_tls=False,
-            smtp_use_ssl=False,
-            frontend_base_url="http://localhost:5173",
+            frontend_base_url="https://app.orbitflow.example.com",
         )
-        smtp_app = create_app(init_db_on_startup=False)
-        smtp_app.state.email_provider = SMTPEmailProvider(smtp_settings)
+        provider = build_email_provider(resend_settings)
+        assert isinstance(provider, ResendEmailProvider)
+
+        resend_app = create_app(init_db_on_startup=False)
+        resend_app.state.email_provider = provider
 
         def override_get_db():
             db = db_session_factory()
@@ -562,11 +531,11 @@ def test_smtp_provider_real_delivery_and_edge_cases(db_session_factory):
             finally:
                 db.close()
 
-        smtp_app.dependency_overrides[get_db] = override_get_db
-        with TestClient(smtp_app) as smtp_client:
-            # 1. Invalid email validation
+        resend_app.dependency_overrides[get_db] = override_get_db
+        with TestClient(resend_app) as resend_client:
+            # 1. Invalid email rejected before sending any Resend API call
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/register",
                     json={
                         "fullName": "Bad Email",
@@ -576,107 +545,139 @@ def test_smtp_provider_real_delivery_and_edge_cases(db_session_factory):
                 ).status_code
                 == 422
             )
+            assert sent_calls == []
 
-            # 2. Registration sends real MIME verification email via SMTP
-            reg = smtp_client.post(
+            # 2. Registration sends verification email via mocked Resend HTTPS SDK
+            reg = resend_client.post(
                 "/api/v1/auth/register",
                 json={
-                    "fullName": "SMTP Verifier",
-                    "email": "smtp_user@example.com",
+                    "fullName": "Resend Verifier",
+                    "email": "resend_user@example.com",
                     "password": "StrongPassword123!",
                 },
             )
             assert reg.status_code == 201
-            assert len(received_messages) == 1
-            verify_mime = received_messages[0]["mime"]
-            assert verify_mime["To"] == "smtp_user@example.com"
-            assert "Verify your Orbit Flow email" in verify_mime["Subject"]
-            text_part = verify_mime.get_body(preferencelist=("plain",)).get_content()
-            html_part = verify_mime.get_body(preferencelist=("html",)).get_content()
-            assert "Verify Email Address" in html_part
-            verify_match = re.search(r"/verify-email\?token=([A-Za-z0-9_-]+)", text_part)
+            assert len(sent_calls) == 1
+            verify_call = sent_calls[0]
+            assert verify_call["api_key"] == "re_mock_sdk_key_123456"
+            verify_params = verify_call["params"]
+            assert verify_params["from"] == "Orbit Flow <no-reply@orbitflow.example.com>"
+            assert verify_params["to"] == ["resend_user@example.com"]
+            assert verify_params["subject"] == "Verify your Orbit Flow email address"
+            assert "https://app.orbitflow.example.com/verify-email?token=" in verify_params["text"]
+            assert "Verify Email Address" in verify_params["html"]
+            verify_match = re.search(r"/verify-email\?token=([A-Za-z0-9_-]+)", verify_params["text"])
             assert verify_match is not None
             verify_token = verify_match.group(1)
 
-            # 3. Invalid token rejected; valid verification link succeeds; reuse rejected
+            # 3. Invalid token rejected; valid verification works; reuse rejected
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/verify-email",
                     json={"token": "invalid-token-value-123456"},
                 ).status_code
                 == 400
             )
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/verify-email",
                     json={"token": verify_token},
                 ).status_code
                 == 200
             )
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/verify-email",
                     json={"token": verify_token},
                 ).status_code
                 == 400
             )
 
-            # 4. Forgot password for unknown email returns 200 without sending SMTP mail
+            # 4. Forgot password for unknown email returns 200 without invoking Resend SDK
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/forgot-password",
                     json={"email": "unknown_user@example.com"},
                 ).status_code
                 == 200
             )
-            assert len(received_messages) == 1
+            assert len(sent_calls) == 1
 
-            # 5. Forgot password sends real MIME reset email; reset works and blocks reuse/old pass
+            # 5. Forgot password sends reset link via Resend SDK; reset revokes old pass & blocks reuse
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/forgot-password",
-                    json={"email": "smtp_user@example.com"},
+                    json={"email": "resend_user@example.com"},
                 ).status_code
                 == 200
             )
-            assert len(received_messages) == 2
-            reset_mime = received_messages[1]["mime"]
-            assert reset_mime["To"] == "smtp_user@example.com"
-            assert "Reset your Orbit Flow password" in reset_mime["Subject"]
-            reset_text = reset_mime.get_body(preferencelist=("plain",)).get_content()
-            reset_match = re.search(r"/reset-password\?token=([A-Za-z0-9_-]+)", reset_text)
+            assert len(sent_calls) == 2
+            reset_params = sent_calls[1]["params"]
+            assert reset_params["to"] == ["resend_user@example.com"]
+            assert reset_params["subject"] == "Reset your Orbit Flow password"
+            assert "https://app.orbitflow.example.com/reset-password?token=" in reset_params["text"]
+            assert "Reset Password" in reset_params["html"]
+            reset_match = re.search(r"/reset-password\?token=([A-Za-z0-9_-]+)", reset_params["text"])
             assert reset_match is not None
             reset_token = reset_match.group(1)
 
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/reset-password",
                     json={"token": reset_token, "newPassword": "UpdatedPassword123!"},
                 ).status_code
                 == 200
             )
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/reset-password",
                     json={"token": reset_token, "newPassword": "AnotherPassword123!"},
                 ).status_code
                 == 400
             )
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/login",
-                    json={"email": "smtp_user@example.com", "password": "StrongPassword123!"},
+                    json={"email": "resend_user@example.com", "password": "StrongPassword123!"},
                 ).status_code
                 == 401
             )
             assert (
-                smtp_client.post(
+                resend_client.post(
                     "/api/v1/auth/login",
-                    json={"email": "smtp_user@example.com", "password": "UpdatedPassword123!"},
+                    json={"email": "resend_user@example.com", "password": "UpdatedPassword123!"},
+                ).status_code
+                == 200
+            )
+
+            # 6. ResendError maps to EmailDeliveryError -> 503 + rollback on register, generic 200 on forgot
+            def _failing_resend_send(params, options=None):
+                raise ResendError(
+                    code=429,
+                    error_type="rate_limit_exceeded",
+                    message="Too many requests",
+                    suggested_action="Retry after cooldown",
+                )
+
+            monkeypatch.setattr(resend.Emails, "send", _failing_resend_send)
+            fail_reg = resend_client.post(
+                "/api/v1/auth/register",
+                json={
+                    "fullName": "Resend Outage",
+                    "email": "resend_outage@example.com",
+                    "password": "StrongPassword123!",
+                },
+            )
+            assert fail_reg.status_code == 503
+            with db_session_factory() as db:
+                assert db.query(User).filter(User.email == "resend_outage@example.com").first() is None
+
+            assert (
+                resend_client.post(
+                    "/api/v1/auth/forgot-password",
+                    json={"email": "resend_user@example.com"},
                 ).status_code
                 == 200
             )
     finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=2)
+        get_settings.cache_clear()

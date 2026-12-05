@@ -9,7 +9,7 @@ from app.services.email_service import (
     EmailService,
     InMemoryEmailProvider,
     LocalFileEmailProvider,
-    SMTPEmailProvider,
+    ResendEmailProvider,
     build_email_provider,
 )
 from app.services.member_service import MemberService
@@ -36,7 +36,7 @@ __all__ = [
     "ProjectService",
     "ProjectSortBy",
     "ProjectStatusFilter",
-    "SMTPEmailProvider",
+    "ResendEmailProvider",
     "SettingsService",
     "SortOrder",
     "TaskService",

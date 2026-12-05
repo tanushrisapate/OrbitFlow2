@@ -1,15 +1,15 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from email.message import EmailMessage as MimeEmailMessage
 from email.utils import formataddr
 from html import escape
 import json
 import logging
 from pathlib import Path
 import secrets
-import smtplib
-import ssl
 from typing import Protocol
+
+import resend
+from resend.exceptions import ResendError
 
 from app.core.config import Settings
 
@@ -32,51 +32,35 @@ class EmailProvider(Protocol):
     def send(self, message: EmailMessage) -> None: ...
 
 
-class SMTPEmailProvider:
-    """Production-ready SMTP email provider supporting STARTTLS and implicit SSL."""
+class ResendEmailProvider:
+    """Production HTTPS email provider powered by the official Resend Python SDK."""
 
     def __init__(self, settings: Settings) -> None:
-        self.host = settings.smtp_host.strip()
-        self.port = settings.smtp_port
-        self.username = settings.smtp_username
-        self.password = settings.smtp_password
-        self.use_tls = settings.smtp_use_tls
-        self.use_ssl = settings.smtp_use_ssl
-        self.timeout_seconds = settings.smtp_timeout_seconds
+        self.api_key = settings.resend_api_key.strip()
         self.from_email = settings.email_from.strip()
         self.from_name = settings.email_from_name.strip()
 
     def send(self, message: EmailMessage) -> None:
-        if not self.host or not self.from_email:
-            raise EmailDeliveryError("SMTP email provider is not configured.")
+        if not self.api_key or not self.from_email:
+            raise EmailDeliveryError("Resend email provider is not configured.")
 
-        mime = MimeEmailMessage()
-        mime["Subject"] = message.subject
-        mime["From"] = formataddr((self.from_name, self.from_email)) if self.from_name else self.from_email
-        mime["To"] = message.to
-        mime.set_content(message.text_body)
-        mime.add_alternative(message.html_body, subtype="html")
-
-        context = ssl.create_default_context()
+        sender = (
+            formataddr((self.from_name, self.from_email))
+            if self.from_name
+            else self.from_email
+        )
+        resend.api_key = self.api_key
+        params: resend.Emails.SendParams = {
+            "from": sender,
+            "to": [message.to],
+            "subject": message.subject,
+            "html": message.html_body,
+            "text": message.text_body,
+        }
         try:
-            if self.use_ssl:
-                with smtplib.SMTP_SSL(
-                    self.host, self.port, timeout=self.timeout_seconds, context=context
-                ) as server:
-                    if self.username:
-                        server.login(self.username, self.password)
-                    server.send_message(mime)
-            else:
-                with smtplib.SMTP(self.host, self.port, timeout=self.timeout_seconds) as server:
-                    server.ehlo()
-                    if self.use_tls:
-                        server.starttls(context=context)
-                        server.ehlo()
-                    if self.username:
-                        server.login(self.username, self.password)
-                    server.send_message(mime)
-        except (OSError, smtplib.SMTPException) as exc:
-            logger.error("SMTP email delivery failed (%s)", type(exc).__name__)
+            resend.Emails.send(params)
+        except (ResendError, OSError, RuntimeError, ValueError) as exc:
+            logger.error("Resend email delivery failed (%s)", type(exc).__name__)
             raise EmailDeliveryError("Unable to send email at this time.") from exc
 
 
@@ -116,8 +100,8 @@ class InMemoryEmailProvider:
 
 def build_email_provider(settings: Settings) -> EmailProvider:
     """Instantiate the configured email provider."""
-    if settings.email_provider == "smtp":
-        return SMTPEmailProvider(settings)
+    if settings.email_provider == "resend":
+        return ResendEmailProvider(settings)
     if settings.email_provider == "memory":
         return InMemoryEmailProvider()
     return LocalFileEmailProvider(settings.email_local_outbox_dir)

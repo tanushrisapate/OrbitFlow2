@@ -18,9 +18,9 @@
 ### Email Provider Configuration & Development Testing
 - **Development (`APP_ENV=development`):**
   - Default `EMAIL_PROVIDER=local` writes rendered email payloads (`to`, `subject`, `textBody`, `htmlBody`) into gitignored `backend/.dev_emails/` JSON files without logging tokens to stdout or API responses.
-  - Alternatively, point `EMAIL_PROVIDER=smtp` at a local SMTP catcher such as Mailpit (`SMTP_HOST=localhost`, `SMTP_PORT=1025`, `SMTP_USE_TLS=false`).
+  - To test real HTTPS API delivery with Resend in development, set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY=<your-resend-api-key>`, and `EMAIL_FROM` (e.g. `onboarding@resend.dev` for Resend sandbox testing or your verified domain sender).
 - **Production (`APP_ENV=production`):**
-  - Startup configuration (`Settings.validate_production_security`) **requires** `EMAIL_PROVIDER=smtp` alongside non-empty `SMTP_HOST` and `EMAIL_FROM`. Misconfigured production instances fail fast at startup.
+  - Startup configuration (`Settings.validate_production_security`) **requires** `EMAIL_PROVIDER=resend` alongside non-empty `RESEND_API_KEY` and `EMAIL_FROM` (using the official Resend Python SDK over HTTPS, avoiding blocked outbound SMTP ports on Render Free). Misconfigured production instances fail fast at startup.
   - Set `FRONTEND_BASE_URL` to your HTTPS frontend origin (e.g. `https://app.example.com`) so verification and reset emails link to `/verify-email?token=...` and `/reset-password?token=...`.
 
 ---
@@ -34,10 +34,10 @@
 - `FRONTEND_BASE_URL` — canonical HTTPS frontend base URL (e.g. `https://app.example.com`)
 - `DATABASE_URL` — PostgreSQL connection string using a dedicated least-privilege database user
 - `DB_SSL_MODE=require` (or `verify-full` with CA verification in managed PostgreSQL)
-- `EMAIL_PROVIDER=smtp`
-- `EMAIL_FROM` — verified sender address (e.g. `no-reply@example.com`)
+- `EMAIL_PROVIDER=resend`
+- `RESEND_API_KEY` — Resend API key (stored securely in Render/host environment variables, never committed)
+- `EMAIL_FROM` — verified sender address in Resend (e.g. `no-reply@example.com`)
 - `EMAIL_FROM_NAME` — display name (e.g. `Orbit Flow`)
-- `SMTP_HOST`, `SMTP_PORT` (typically `587` with `SMTP_USE_TLS=true` or `465` with `SMTP_USE_SSL=true`), `SMTP_USERNAME`, `SMTP_PASSWORD`
 - `EMAIL_VERIFICATION_EXPIRE_HOURS=24`
 - `PASSWORD_RESET_EXPIRE_MINUTES=20`
 - `REFRESH_COOKIE_SECURE=true` (automatic when `APP_ENV=production`; must not be `false`)
