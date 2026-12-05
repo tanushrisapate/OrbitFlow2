@@ -1,0 +1,530 @@
+import { useEffect, useRef, useState } from 'react'
+import { useOrbit } from '../context/useOrbit'
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+function AuthFrame({ onBackHome, children }) {
+  return (
+    <div className="auth-page">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <span className="auth-brand-logo">
+            <i className="fa-solid fa-circle-nodes"></i>
+            <span>Orbit Flow</span>
+          </span>
+          <button type="button" className="text-link-btn" onClick={onBackHome}>
+            &larr; Home
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+export function VerifyEmailView() {
+  const {
+    authViewToken,
+    authViewEmail,
+    verifyEmailToken,
+    navigateAuthView,
+    setShowLanding,
+  } = useOrbit()
+
+  const [manualToken, setManualToken] = useState(authViewToken || '')
+  const [status, setStatus] = useState(authViewToken ? 'verifying' : 'idle')
+  const [message, setMessage] = useState('')
+  const [errorDetail, setErrorDetail] = useState('')
+  const autoSubmittedRef = useRef('')
+
+  useEffect(() => {
+    const token = (authViewToken || '').trim()
+    if (!token || autoSubmittedRef.current === token) return
+    autoSubmittedRef.current = token
+    verifyEmailToken(token)
+      .then((res) => {
+        setStatus('success')
+        setMessage(res?.detail || 'Email verified successfully. You can now sign in.')
+        setErrorDetail('')
+      })
+      .catch((err) => {
+        const msg = err?.message || 'Verification failed. Please request a new link.'
+        setStatus(msg.toLowerCase().includes('expired') ? 'expired' : 'error')
+        setErrorDetail(msg)
+      })
+  }, [authViewToken, verifyEmailToken])
+
+  const handleManualVerify = async (e) => {
+    e.preventDefault()
+    const clean = manualToken.trim()
+    if (!clean) {
+      setErrorDetail('Please enter the verification token from your email.')
+      setStatus('error')
+      return
+    }
+    setStatus('verifying')
+    setErrorDetail('')
+    try {
+      const res = await verifyEmailToken(clean)
+      setStatus('success')
+      setMessage(res?.detail || 'Email verified successfully. You can now sign in.')
+    } catch (err) {
+      const msg = err?.message || 'Verification failed. Please request a new link.'
+      setStatus(msg.toLowerCase().includes('expired') ? 'expired' : 'error')
+      setErrorDetail(msg)
+    }
+  }
+
+  return (
+    <AuthFrame onBackHome={() => setShowLanding(true)}>
+      <h2 className="auth-screen-title">Verify Email Address</h2>
+
+      {status === 'verifying' && (
+        <div className="auth-info-box" role="status">
+          <i className="fa-solid fa-spinner fa-spin"></i>
+          <span>Verifying your email address...</span>
+        </div>
+      )}
+
+      {status === 'success' && (
+        <>
+          <div className="auth-success" role="status">
+            <i className="fa-solid fa-circle-check"></i>
+            <span>{message}</span>
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
+            onClick={() => navigateAuthView('auth', { authTab: 'login', email: authViewEmail })}
+          >
+            Continue to Sign In
+          </button>
+        </>
+      )}
+
+      {(status === 'expired' || status === 'error') && (
+        <>
+          <div className="auth-alert" role="alert">
+            {errorDetail}
+          </div>
+          <div className="auth-actions-stack">
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={() =>
+                navigateAuthView('resend-verification', { email: authViewEmail })
+              }
+            >
+              Resend Verification Email
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+            >
+              Back to Sign In
+            </button>
+          </div>
+        </>
+      )}
+
+      {status === 'idle' && (
+        <form onSubmit={handleManualVerify} noValidate>
+          <p className="auth-screen-desc">
+            Paste the verification token from your email or click the verification link sent to your
+            inbox.
+          </p>
+          <div className="form-group">
+            <label htmlFor="verify-token-input">Verification Token</label>
+            <input
+              id="verify-token-input"
+              className="form-input"
+              type="text"
+              placeholder="Paste verification token"
+              value={manualToken}
+              onChange={(e) => setManualToken(e.target.value)}
+            />
+          </div>
+          <button
+            type="submit"
+            className="btn-primary"
+            style={{ width: '100%', justifyContent: 'center' }}
+          >
+            Verify Email
+          </button>
+          <div className="auth-links-row">
+            <button
+              type="button"
+              className="auth-link-inline"
+              onClick={() =>
+                navigateAuthView('resend-verification', { email: authViewEmail })
+              }
+            >
+              Resend verification email
+            </button>
+            <button
+              type="button"
+              className="auth-link-inline"
+              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+            >
+              Back to Sign In
+            </button>
+          </div>
+        </form>
+      )}
+    </AuthFrame>
+  )
+}
+
+export function ResendVerificationView() {
+  const { authViewEmail, resendVerificationEmail, navigateAuthView, setShowLanding } = useOrbit()
+  const [email, setEmail] = useState(authViewEmail || '')
+  const [fieldError, setFieldError] = useState('')
+  const [serverError, setServerError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    const cleanEmail = email.trim()
+    if (!cleanEmail || !EMAIL_RE.test(cleanEmail)) {
+      setFieldError('Please enter a valid email address.')
+      return
+    }
+    setSubmitting(true)
+    setFieldError('')
+    setServerError('')
+    try {
+      const res = await resendVerificationEmail(cleanEmail)
+      setSuccessMsg(
+        res?.detail ||
+          'If an unverified account exists for that email, a verification link has been sent.',
+      )
+    } catch (err) {
+      setServerError(err?.message || 'Unable to send verification email right now.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <AuthFrame onBackHome={() => setShowLanding(true)}>
+      <h2 className="auth-screen-title">Resend Verification Email</h2>
+      <p className="auth-screen-desc">
+        Enter your email address and we will send a fresh verification link if your account is not
+        yet verified.
+      </p>
+
+      {serverError && (
+        <div className="auth-alert" role="alert">
+          {serverError}
+        </div>
+      )}
+      {successMsg && (
+        <div className="auth-success" role="status">
+          <i className="fa-solid fa-envelope-circle-check"></i>
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} noValidate>
+        <div className="form-group">
+          <label htmlFor="resend-email">Email Address</label>
+          <input
+            id="resend-email"
+            className={`form-input ${fieldError ? 'input-error' : ''}`}
+            type="email"
+            placeholder="you@orbitflow.com"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value)
+              if (fieldError) setFieldError('')
+            }}
+          />
+          {fieldError && <p className="form-error">{fieldError}</p>}
+        </div>
+
+        <button
+          type="submit"
+          className="btn-primary"
+          style={{ width: '100%', justifyContent: 'center' }}
+          disabled={submitting}
+        >
+          {submitting ? 'Sending...' : 'Send Verification Link'}
+        </button>
+      </form>
+
+      <div className="auth-links-row">
+        <button
+          type="button"
+          className="auth-link-inline"
+          onClick={() => navigateAuthView('verify-email', { email })}
+        >
+          Have a verification token?
+        </button>
+        <button
+          type="button"
+          className="auth-link-inline"
+          onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+        >
+          Back to Sign In
+        </button>
+      </div>
+    </AuthFrame>
+  )
+}
+
+export function ForgotPasswordView() {
+  const { authViewEmail, requestPasswordReset, navigateAuthView, setShowLanding } = useOrbit()
+  const [email, setEmail] = useState(authViewEmail || '')
+  const [fieldError, setFieldError] = useState('')
+  const [serverError, setServerError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    const cleanEmail = email.trim()
+    if (!cleanEmail || !EMAIL_RE.test(cleanEmail)) {
+      setFieldError('Please enter a valid email address.')
+      return
+    }
+    setSubmitting(true)
+    setFieldError('')
+    setServerError('')
+    try {
+      const res = await requestPasswordReset(cleanEmail)
+      setSuccessMsg(
+        res?.detail || 'If an account exists for that email, a password reset link has been sent.',
+      )
+    } catch (err) {
+      setServerError(err?.message || 'Unable to process password reset request.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <AuthFrame onBackHome={() => setShowLanding(true)}>
+      <h2 className="auth-screen-title">Forgot Password</h2>
+      <p className="auth-screen-desc">
+        Enter the email address associated with your account and we will send instructions to reset
+        your password.
+      </p>
+
+      {serverError && (
+        <div className="auth-alert" role="alert">
+          {serverError}
+        </div>
+      )}
+      {successMsg && (
+        <div className="auth-success" role="status">
+          <i className="fa-solid fa-envelope-circle-check"></i>
+          <span>{successMsg}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} noValidate>
+        <div className="form-group">
+          <label htmlFor="forgot-email">Email Address</label>
+          <input
+            id="forgot-email"
+            className={`form-input ${fieldError ? 'input-error' : ''}`}
+            type="email"
+            placeholder="you@orbitflow.com"
+            value={email}
+            onChange={(e) => {
+              setEmail(e.target.value)
+              if (fieldError) setFieldError('')
+            }}
+          />
+          {fieldError && <p className="form-error">{fieldError}</p>}
+        </div>
+
+        <button
+          type="submit"
+          className="btn-primary"
+          style={{ width: '100%', justifyContent: 'center' }}
+          disabled={submitting}
+        >
+          {submitting ? 'Sending Reset Link...' : 'Send Reset Link'}
+        </button>
+      </form>
+
+      <div className="auth-links-row">
+        <button
+          type="button"
+          className="auth-link-inline"
+          onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+        >
+          &larr; Back to Sign In
+        </button>
+      </div>
+    </AuthFrame>
+  )
+}
+
+export function ResetPasswordView() {
+  const { authViewToken, confirmPasswordReset, navigateAuthView, setShowLanding } = useOrbit()
+  const [token, setToken] = useState(authViewToken || '')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [serverError, setServerError] = useState('')
+  const [successMsg, setSuccessMsg] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    const cleanToken = token.trim()
+    const errors = {}
+    if (!cleanToken) {
+      errors.token = 'Reset token is required.'
+    }
+    if (!newPassword || newPassword.length < 8) {
+      errors.newPassword = 'New password must be at least 8 characters.'
+    }
+    if (confirmPassword !== newPassword) {
+      errors.confirmPassword = 'Passwords do not match.'
+    }
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors)
+      return
+    }
+
+    setSubmitting(true)
+    setFieldErrors({})
+    setServerError('')
+    try {
+      const res = await confirmPasswordReset({ token: cleanToken, newPassword })
+      setSuccessMsg(
+        res?.detail || 'Password has been reset successfully. You can now sign in.',
+      )
+      setNewPassword('')
+      setConfirmPassword('')
+    } catch (err) {
+      setServerError(err?.message || 'Reset link is invalid or has expired.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <AuthFrame onBackHome={() => setShowLanding(true)}>
+      <h2 className="auth-screen-title">Reset Password</h2>
+      <p className="auth-screen-desc">Choose a strong new password for your Orbit Flow account.</p>
+
+      {serverError && (
+        <div className="auth-alert" role="alert">
+          {serverError}
+        </div>
+      )}
+
+      {successMsg ? (
+        <>
+          <div className="auth-success" role="status">
+            <i className="fa-solid fa-circle-check"></i>
+            <span>{successMsg}</span>
+          </div>
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
+            onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+          >
+            Sign In with New Password
+          </button>
+        </>
+      ) : (
+        <>
+          <form onSubmit={handleSubmit} noValidate>
+            {!authViewToken && (
+              <div className="form-group">
+                <label htmlFor="reset-token">Reset Token</label>
+                <input
+                  id="reset-token"
+                  className={`form-input ${fieldErrors.token ? 'input-error' : ''}`}
+                  type="text"
+                  placeholder="Paste reset token"
+                  value={token}
+                  onChange={(e) => {
+                    setToken(e.target.value)
+                    if (fieldErrors.token) setFieldErrors((p) => ({ ...p, token: '' }))
+                  }}
+                />
+                {fieldErrors.token && <p className="form-error">{fieldErrors.token}</p>}
+              </div>
+            )}
+
+            <div className="form-group">
+              <label htmlFor="reset-new-password">New Password</label>
+              <input
+                id="reset-new-password"
+                className={`form-input ${fieldErrors.newPassword ? 'input-error' : ''}`}
+                type="password"
+                placeholder="Minimum 8 characters"
+                value={newPassword}
+                onChange={(e) => {
+                  setNewPassword(e.target.value)
+                  if (fieldErrors.newPassword) setFieldErrors((p) => ({ ...p, newPassword: '' }))
+                }}
+              />
+              {fieldErrors.newPassword && (
+                <p className="form-error">{fieldErrors.newPassword}</p>
+              )}
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="reset-confirm-password">Confirm New Password</label>
+              <input
+                id="reset-confirm-password"
+                className={`form-input ${fieldErrors.confirmPassword ? 'input-error' : ''}`}
+                type="password"
+                placeholder="Re-enter your new password"
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value)
+                  if (fieldErrors.confirmPassword) {
+                    setFieldErrors((p) => ({ ...p, confirmPassword: '' }))
+                  }
+                }}
+              />
+              {fieldErrors.confirmPassword && (
+                <p className="form-error">{fieldErrors.confirmPassword}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="btn-primary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              disabled={submitting}
+            >
+              {submitting ? 'Resetting Password...' : 'Reset Password'}
+            </button>
+          </form>
+
+          <div className="auth-links-row">
+            <button
+              type="button"
+              className="auth-link-inline"
+              onClick={() => navigateAuthView('forgot-password')}
+            >
+              Request a new reset link
+            </button>
+            <button
+              type="button"
+              className="auth-link-inline"
+              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+            >
+              Back to Sign In
+            </button>
+          </div>
+        </>
+      )}
+    </AuthFrame>
+  )
+}

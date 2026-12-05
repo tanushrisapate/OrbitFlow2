@@ -4,5 +4,6 @@ __pycache__/
 *$py.class
 .pytest_cache/
 .env
+.dev_emails/
 *.db
 *.sqlite3

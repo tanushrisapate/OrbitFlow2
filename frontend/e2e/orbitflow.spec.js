@@ -1,9 +1,37 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 
 const API_URL = process.env.PLAYWRIGHT_API_URL || 'http://localhost:8000/api/v1'
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url))
+const DEV_EMAIL_DIR = path.resolve(THIS_DIR, '../../backend/.dev_emails')
 
 function uniqueEmail(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}@example.com`
+}
+
+async function readLatestTokenForEmail(email, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (fs.existsSync(DEV_EMAIL_DIR)) {
+      const files = fs
+        .readdirSync(DEV_EMAIL_DIR)
+        .filter((f) => f.endsWith('.json'))
+        .sort()
+        .reverse()
+      for (const file of files) {
+        const raw = fs.readFileSync(path.join(DEV_EMAIL_DIR, file), 'utf-8')
+        const parsed = JSON.parse(raw)
+        if (parsed.to?.toLowerCase() === email.toLowerCase()) {
+          const match = parsed.textBody?.match(/token=([A-Za-z0-9_-]+)/)
+          if (match) return match[1]
+        }
+      }
+    }
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error(`Timed out waiting for dev email token for ${email}`)
 }
 
 async function openAuthFromLanding(page) {
@@ -13,8 +41,25 @@ async function openAuthFromLanding(page) {
   await cta.click()
 }
 
+async function registerVerifyAndLoginApi(request, fullName, email, password) {
+  const reg = await request.post(`${API_URL}/auth/register`, {
+    data: { fullName, email, password },
+  })
+  expect(reg.status()).toBe(201)
+  const verifyToken = await readLatestTokenForEmail(email)
+  const ver = await request.post(`${API_URL}/auth/verify-email`, {
+    data: { token: verifyToken },
+  })
+  expect(ver.status()).toBe(200)
+  const login = await request.post(`${API_URL}/auth/login`, {
+    data: { email, password },
+  })
+  expect(login.status()).toBe(200)
+  return login.json()
+}
+
 test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
-  test('zero-workspace registration, workspace/project/task CRUD, Kanban status, comment, delete confirm, and refresh persistence', async ({
+  test('registration, email verification, zero-workspace CRUD, delete confirm, and refresh persistence', async ({
     page,
   }) => {
     const email = uniqueEmail('e2e_owner')
@@ -28,6 +73,20 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page.getByText('Full name must be at least 2 characters.')).toBeVisible()
 
     await page.locator('#auth-fullname').fill('E2E Owner')
+    await page.locator('#auth-email').fill(email)
+    await page.locator('#auth-password').fill(password)
+    await page.locator('form button[type="submit"]').click()
+
+    // Unverified user sees verification instructions
+    await expect(page.getByRole('heading', { name: 'Check your email' })).toBeVisible()
+    const verifyToken = await readLatestTokenForEmail(email)
+
+    // Visit /verify-email?token=... link from email
+    await page.goto(`/verify-email?token=${verifyToken}`, { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.auth-success')).toContainText(/Email verified successfully/i)
+    await page.getByRole('button', { name: 'Continue to Sign In' }).click()
+
+    // Sign in with verified credentials
     await page.locator('#auth-email').fill(email)
     await page.locator('#auth-password').fill(password)
     await page.locator('form button[type="submit"]').click()
@@ -91,27 +150,31 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page.locator('#edit-task-status')).toHaveValue('done')
   })
 
-  test('project-level RBAC in UI, network error banner, wrong password, and mobile viewport', async ({
+  test('forgot/reset password, project RBAC in UI, network error banner, and mobile viewport', async ({
     page,
     request,
   }) => {
     const ownerEmail = uniqueEmail('e2e_rbac_owner')
     const rahulEmail = uniqueEmail('e2e_rbac_rahul')
-    const password = 'StrongPassword123!'
+    const initialPassword = 'StrongPassword123!'
+    const newPassword = 'UpdatedPassword456!'
 
     // Seed isolated RBAC scenario via live API
-    const ownerReg = await request.post(`${API_URL}/auth/register`, {
-      data: { fullName: 'RBAC Owner', email: ownerEmail, password },
-    })
-    expect(ownerReg.status()).toBe(201)
-    const ownerToken = (await ownerReg.json()).accessToken
-    const ownerHeaders = { Authorization: `Bearer ${ownerToken}` }
+    const ownerAuth = await registerVerifyAndLoginApi(
+      request,
+      'RBAC Owner',
+      ownerEmail,
+      initialPassword,
+    )
+    const ownerHeaders = { Authorization: `Bearer ${ownerAuth.accessToken}` }
 
-    const rahulReg = await request.post(`${API_URL}/auth/register`, {
-      data: { fullName: 'Rahul E2E', email: rahulEmail, password },
-    })
-    expect(rahulReg.status()).toBe(201)
-    const rahulId = (await rahulReg.json()).user.memberId
+    const rahulAuth = await registerVerifyAndLoginApi(
+      request,
+      'Rahul E2E',
+      rahulEmail,
+      initialPassword,
+    )
+    const rahulId = rahulAuth.user.memberId
 
     const wsRes = await request.post(`${API_URL}/workspaces`, {
       headers: ownerHeaders,
@@ -147,15 +210,30 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
       data: { projectId: projBId, title: 'Read Only Viewer Task', priority: 'high' },
     })
 
-    // Wrong password rejected in login UI
+    // Forgot Password -> Reset Password flow in UI
     await openAuthFromLanding(page)
+    await page.getByRole('button', { name: 'Forgot password?' }).click()
+    await expect(page.getByRole('heading', { name: 'Forgot Password' })).toBeVisible()
+    await page.locator('#forgot-email').fill(rahulEmail)
+    await page.locator('form button[type="submit"]').click()
+    await expect(page.locator('.auth-success')).toContainText(/If an account exists for that email/i)
+
+    const resetToken = await readLatestTokenForEmail(rahulEmail)
+    await page.goto(`/reset-password?token=${resetToken}`, { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Reset Password' })).toBeVisible()
+    await page.locator('#reset-new-password').fill(newPassword)
+    await page.locator('#reset-confirm-password').fill(newPassword)
+    await page.locator('form button[type="submit"]').click()
+    await expect(page.locator('.auth-success')).toContainText(/Password has been reset successfully/i)
+    await page.getByRole('button', { name: 'Sign In with New Password' }).click()
+
+    // Old password rejected; new password succeeds
     await page.locator('#auth-email').fill(rahulEmail)
-    await page.locator('#auth-password').fill('WrongPass999!')
+    await page.locator('#auth-password').fill(initialPassword)
     await page.locator('form button[type="submit"]').click()
     await expect(page.locator('.auth-alert')).toBeVisible()
 
-    // Valid login as Rahul
-    await page.locator('#auth-password').fill(password)
+    await page.locator('#auth-password').fill(newPassword)
     await page.locator('form button[type="submit"]').click()
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
 

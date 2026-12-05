@@ -392,9 +392,52 @@ class UserResponse(CamelModel):
     email: str
     full_name: str
     is_active: bool
+    is_verified: bool = False
+    verified_at: datetime | None = None
     member_id: str | None
     created_at: datetime
     updated_at: datetime
+
+
+class RegisterResponse(CamelModel):
+    detail: str
+    email: str
+    verification_required: bool = True
+    user: UserResponse
+
+
+class VerifyEmailRequest(CamelModel):
+    token: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        return _strip_required(v, "Verification token")
+
+
+class ResendVerificationRequest(CamelModel):
+    email: EmailStr
+
+
+class ForgotPasswordRequest(CamelModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(CamelModel):
+    token: str = Field(..., min_length=1, max_length=512)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        return _strip_required(v, "Reset token")
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Password cannot be blank.")
+        return v
 
 
 class AuthResponse(CamelModel):

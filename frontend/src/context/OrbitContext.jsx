@@ -53,22 +53,61 @@ function loadOfflineState() {
   }
 }
 
+const AUTH_ROUTE_PATHS = {
+  '/verify-email': 'verify-email',
+  '/resend-verification': 'resend-verification',
+  '/forgot-password': 'forgot-password',
+  '/reset-password': 'reset-password',
+}
+
+const AUTH_VIEW_TO_PATH = {
+  auth: '/',
+  'verify-email': '/verify-email',
+  'resend-verification': '/resend-verification',
+  'forgot-password': '/forgot-password',
+  'reset-password': '/reset-password',
+}
+
+function readInitialAuthLocation() {
+  if (typeof window === 'undefined') {
+    return { view: 'auth', token: '', email: '', isRecoveryRoute: false }
+  }
+  const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/'
+  const matched = AUTH_ROUTE_PATHS[cleanPath] || null
+  const params = new URLSearchParams(window.location.search)
+  const token = params.get('token') || ''
+  const email = params.get('email') || ''
+  if (matched && window.location.search) {
+    window.history.replaceState({}, '', cleanPath)
+  }
+  return {
+    view: matched || 'auth',
+    token,
+    email,
+    isRecoveryRoute: Boolean(matched),
+  }
+}
+
 function makeId(prefix) {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
 
 export function OrbitProvider({ children }) {
+  const [initialLocation] = useState(readInitialAuthLocation)
   const [state, setState] = useState(createEmptyApiState)
   const [apiMode, setApiMode] = useState('api') // 'api' | 'offline'
   const [authStatus, setAuthStatus] = useState('checking') // 'checking' | 'authenticated' | 'unauthenticated' | 'offline'
   const [authUser, setAuthUser] = useState(null)
   const [authPromptTab, setAuthPromptTab] = useState('login')
+  const [authView, setAuthView] = useState(initialLocation.view)
+  const [authViewToken, setAuthViewToken] = useState(initialLocation.token)
+  const [authViewEmail, setAuthViewEmail] = useState(initialLocation.email)
   const [isBootstrapping, setIsBootstrapping] = useState(false)
   const [apiError, setApiError] = useState('')
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState('')
   const apiConnectedRef = useRef(false)
   const [activeTab, setActiveTab] = useState('dashboard')
-  const [showLanding, setShowLanding] = useState(true)
+  const [showLanding, setShowLanding] = useState(!initialLocation.isRecoveryRoute)
   const [selectedWorkspaceFilter, setSelectedWorkspaceFilter] = useState('all')
   const [selectedProjectFilter, setSelectedProjectFilter] = useState('all')
   const [toasts, setToasts] = useState([])
@@ -259,12 +298,52 @@ export function OrbitProvider({ children }) {
     }
   }, [])
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handlePopState = () => {
+      const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/'
+      const matched = AUTH_ROUTE_PATHS[cleanPath] || null
+      if (matched) {
+        setAuthView(matched)
+        setShowLanding(false)
+      } else {
+        setAuthView('auth')
+      }
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  const navigateAuthView = useCallback((view, options = {}) => {
+    const nextView = view || 'auth'
+    setAuthView(nextView)
+    setAuthViewToken(options.token || '')
+    if (options.email !== undefined) {
+      setAuthViewEmail(options.email || '')
+    }
+    if (options.authTab) {
+      setAuthPromptTab(options.authTab)
+    }
+    setShowLanding(false)
+    if (typeof window !== 'undefined') {
+      const targetPath = AUTH_VIEW_TO_PATH[nextView] || '/'
+      if (window.location.pathname !== targetPath || window.location.search) {
+        window.history.pushState({}, '', targetPath)
+      }
+    }
+  }, [])
+
   // --- Auth actions ---
   const loginUser = useCallback(
     async ({ email, password }) => {
       const authData = await orbitApi.login({ email, password })
       await hydrateAuthenticatedSession(authData.user)
+      setAuthView('auth')
+      setAuthViewToken('')
       setShowLanding(false)
+      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
+        window.history.replaceState({}, '', '/')
+      }
       pushToast(`Welcome back, ${authData.user.fullName}`)
       return authData.user
     },
@@ -273,13 +352,47 @@ export function OrbitProvider({ children }) {
 
   const registerUser = useCallback(
     async ({ fullName, email, password }) => {
-      const authData = await orbitApi.register({ fullName, email, password })
-      await hydrateAuthenticatedSession(authData.user)
-      setShowLanding(false)
-      pushToast(`Signed in as ${authData.user.fullName}`)
-      return authData.user
+      const data = await orbitApi.register({ fullName, email, password })
+      pushToast(data.detail || 'Verification email sent', 'info')
+      return data
     },
-    [hydrateAuthenticatedSession, pushToast],
+    [pushToast],
+  )
+
+  const verifyEmailToken = useCallback(
+    async (token) => {
+      const res = await orbitApi.verifyEmail(token)
+      pushToast(res?.detail || 'Email verified successfully')
+      return res
+    },
+    [pushToast],
+  )
+
+  const resendVerificationEmail = useCallback(
+    async (email) => {
+      const res = await orbitApi.resendVerification(email)
+      pushToast(res?.detail || 'Verification email processed', 'info')
+      return res
+    },
+    [pushToast],
+  )
+
+  const requestPasswordReset = useCallback(
+    async (email) => {
+      const res = await orbitApi.forgotPassword(email)
+      pushToast(res?.detail || 'Password reset request sent', 'info')
+      return res
+    },
+    [pushToast],
+  )
+
+  const confirmPasswordReset = useCallback(
+    async ({ token, newPassword }) => {
+      const res = await orbitApi.resetPassword({ token, newPassword })
+      pushToast(res?.detail || 'Password reset successfully')
+      return res
+    },
+    [pushToast],
   )
 
   const logoutUser = useCallback(async () => {
@@ -1651,6 +1764,14 @@ export function OrbitProvider({ children }) {
     authUser,
     authPromptTab,
     setAuthPromptTab,
+    authView,
+    authViewToken,
+    authViewEmail,
+    navigateAuthView,
+    verifyEmailToken,
+    resendVerificationEmail,
+    requestPasswordReset,
+    confirmPasswordReset,
     isBootstrapping,
     apiError,
     clearApiError,

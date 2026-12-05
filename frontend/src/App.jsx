@@ -1,4 +1,10 @@
 import AuthScreen from './components/AuthScreen'
+import {
+  ForgotPasswordView,
+  ResendVerificationView,
+  ResetPasswordView,
+  VerifyEmailView,
+} from './components/AuthRecoveryScreens'
 import LandingPage from './components/LandingPage'
 import Sidebar from './components/Sidebar'
 import ToastContainer from './components/ToastContainer'
@@ -44,8 +50,16 @@ function LoadingDashboardSkeleton() {
 }
 
 function OrbitFlowShell() {
-  const { showLanding, activeTab, apiMode, authStatus, isBootstrapping, apiError, clearApiError } =
-    useOrbit()
+  const {
+    showLanding,
+    activeTab,
+    apiMode,
+    authStatus,
+    authView,
+    isBootstrapping,
+    apiError,
+    clearApiError,
+  } = useOrbit()
 
   const renderActiveView = () => {
     switch (activeTab) {
@@ -71,7 +85,15 @@ function OrbitFlowShell() {
   }
 
   let body
-  if (showLanding) {
+  if (authView === 'verify-email') {
+    body = <VerifyEmailView />
+  } else if (authView === 'resend-verification') {
+    body = <ResendVerificationView />
+  } else if (authView === 'forgot-password') {
+    body = <ForgotPasswordView />
+  } else if (authView === 'reset-password') {
+    body = <ResetPasswordView />
+  } else if (showLanding) {
     body = <LandingPage />
   } else if (apiMode === 'api' && (authStatus === 'checking' || isBootstrapping)) {
     body = <LoadingDashboardSkeleton />

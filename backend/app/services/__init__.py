@@ -2,6 +2,16 @@ from app.services.activity_service import ActivityService
 from app.services.analytics_service import AnalyticsPeriod, AnalyticsService
 from app.services.auth_service import AuthService
 from app.services.authorization_service import AuthorizationService
+from app.services.email_service import (
+    EmailDeliveryError,
+    EmailMessage,
+    EmailProvider,
+    EmailService,
+    InMemoryEmailProvider,
+    LocalFileEmailProvider,
+    SMTPEmailProvider,
+    build_email_provider,
+)
 from app.services.member_service import MemberService
 from app.services.notification_service import NotificationService
 from app.services.project_service import ProjectService, ProjectSortBy, ProjectStatusFilter
@@ -15,16 +25,24 @@ __all__ = [
     "AnalyticsService",
     "AuthService",
     "AuthorizationService",
+    "EmailDeliveryError",
+    "EmailMessage",
+    "EmailProvider",
+    "EmailService",
+    "InMemoryEmailProvider",
+    "LocalFileEmailProvider",
     "MemberService",
     "NotificationService",
     "ProjectService",
     "ProjectSortBy",
     "ProjectStatusFilter",
+    "SMTPEmailProvider",
     "SettingsService",
     "SortOrder",
     "TaskService",
     "TaskSortBy",
     "WorkspaceService",
     "WorkspaceSortBy",
+    "build_email_provider",
     "is_task_overdue",
 ]

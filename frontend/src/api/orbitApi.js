@@ -162,16 +162,45 @@ export const orbitApi = {
     request('/health', { signal, skipAuth: true, retryOn401: false }),
 
   // --- Auth ---
-  register: async (payload) => {
-    const data = await request('/auth/register', {
+  register: (payload) =>
+    request('/auth/register', {
       method: 'POST',
       body: payload,
       skipAuth: true,
       retryOn401: false,
-    })
-    setAccessToken(data.accessToken)
-    return data
-  },
+    }),
+
+  verifyEmail: (token) =>
+    request('/auth/verify-email', {
+      method: 'POST',
+      body: { token },
+      skipAuth: true,
+      retryOn401: false,
+    }),
+
+  resendVerification: (email) =>
+    request('/auth/resend-verification', {
+      method: 'POST',
+      body: { email },
+      skipAuth: true,
+      retryOn401: false,
+    }),
+
+  forgotPassword: (email) =>
+    request('/auth/forgot-password', {
+      method: 'POST',
+      body: { email },
+      skipAuth: true,
+      retryOn401: false,
+    }),
+
+  resetPassword: ({ token, newPassword }) =>
+    request('/auth/reset-password', {
+      method: 'POST',
+      body: { token, newPassword },
+      skipAuth: true,
+      retryOn401: false,
+    }),
 
   login: async (payload) => {
     const data = await request('/auth/login', {

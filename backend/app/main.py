@@ -12,6 +12,7 @@ from app.core.exceptions import register_exception_handlers
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.schemas import HealthResponse
 from app.seed import seed_demo_data
+from app.services import build_email_provider
 
 
 def _configure_safe_logging(level_name: str) -> logging.Logger:
@@ -53,6 +54,7 @@ def create_app(init_db_on_startup: bool = True) -> FastAPI:
         window_seconds=settings.auth_rate_limit_window_seconds,
         trust_proxy_headers=settings.trust_proxy_headers,
     )
+    app.state.email_provider = build_email_provider(settings)
 
     @app.middleware("http")
     async def security_and_audit_middleware(request: Request, call_next):

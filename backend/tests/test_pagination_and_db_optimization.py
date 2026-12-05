@@ -2,34 +2,33 @@ from sqlalchemy import inspect
 
 from app.core.config import get_settings
 from app.core.database import Base, build_engine
+from tests.conftest import extract_latest_email_token
+
+
+def _signup_and_login(client, full_name: str, email: str, password: str = "StrongPass123!") -> dict:
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={"fullName": full_name, "email": email, "password": password},
+    )
+    assert reg.status_code == 201
+    token = extract_latest_email_token(client, email)
+    assert client.post("/api/v1/auth/verify-email", json={"token": token}).status_code == 200
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200
+    return login.json()
 
 
 def test_tasks_activities_notifications_pagination_headers_and_slicing(
     client, auth_headers_factory
 ):
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "fullName": "Pagination Owner",
-            "email": "pagination_owner@example.com",
-            "password": "StrongPass123!",
-        },
-    )
-    assert reg.status_code == 201
-    token = reg.json()["accessToken"]
-    headers = {"Authorization": f"Bearer {token}"}
+    owner_login = _signup_and_login(client, "Pagination Owner", "pagination_owner@example.com")
+    headers = {"Authorization": f"Bearer {owner_login['accessToken']}"}
 
-    assignee_reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "fullName": "Pagination Assignee",
-            "email": "pagination_assignee@example.com",
-            "password": "StrongPass123!",
-        },
+    assignee_login = _signup_and_login(
+        client, "Pagination Assignee", "pagination_assignee@example.com"
     )
-    assert assignee_reg.status_code == 201
-    assignee_id = assignee_reg.json()["user"]["memberId"]
-    assignee_headers = {"Authorization": f"Bearer {assignee_reg.json()['accessToken']}"}
+    assignee_id = assignee_login["user"]["memberId"]
+    assignee_headers = {"Authorization": f"Bearer {assignee_login['accessToken']}"}
 
     ws = client.post(
         "/api/v1/workspaces",

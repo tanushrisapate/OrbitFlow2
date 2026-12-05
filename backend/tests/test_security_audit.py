@@ -7,6 +7,8 @@ from app.core.database import get_db
 from app.core.security import create_access_token
 from app.main import create_app
 from app.models import User
+from app.services import InMemoryEmailProvider
+from tests.conftest import extract_latest_email_token
 
 
 def _register(client: TestClient, full_name: str, email: str, password: str = "StrongPass123!") -> tuple[dict[str, str], dict]:
@@ -15,7 +17,12 @@ def _register(client: TestClient, full_name: str, email: str, password: str = "S
         json={"fullName": full_name, "email": email, "password": password},
     )
     assert res.status_code == 201, res.text
-    payload = res.json()
+    token = extract_latest_email_token(client, email)
+    ver = client.post("/api/v1/auth/verify-email", json={"token": token})
+    assert ver.status_code == 200, ver.text
+    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    assert login.status_code == 200, login.text
+    payload = login.json()
     return {"Authorization": f"Bearer {payload['accessToken']}"}, payload
 
 
@@ -231,29 +238,97 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
     import pytest
     from app.core.config import Settings, get_settings
 
-    # Production config rejects insecure defaults
+    # Production config rejects insecure defaults including unconfigured email delivery & URLs
     with pytest.raises(ValueError, match="AUTO_SEED_DEMO"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=True,
+            email_provider="smtp",
+            smtp_host="smtp.example.com",
+            email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="REFRESH_COOKIE_SECURE"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
             refresh_cookie_secure=False,
+            email_provider="smtp",
+            smtp_host="smtp.example.com",
+            email_from="no-reply@orbitflow.example.com",
+        )
+    with pytest.raises(ValueError, match="EMAIL_PROVIDER"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="local",
+        )
+    with pytest.raises(ValueError, match="SMTP_HOST"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="smtp",
+            smtp_host="",
+        )
+    with pytest.raises(ValueError, match="SMTP_USE_TLS"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="smtp",
+            smtp_host="smtp.example.com",
+            email_from="no-reply@orbitflow.example.com",
+            smtp_use_tls=False,
+            smtp_use_ssl=False,
+        )
+    with pytest.raises(ValueError, match="FRONTEND_BASE_URL"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="http://localhost:5173",
+            auto_seed_demo=False,
+            email_provider="smtp",
+            smtp_host="smtp.example.com",
+            email_from="no-reply@orbitflow.example.com",
+        )
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://evil.example.com",
+            auto_seed_demo=False,
+            email_provider="smtp",
+            smtp_host="smtp.example.com",
+            email_from="no-reply@orbitflow.example.com",
         )
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "production-grade-secret-key-at-least-32-bytes")
     monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
+    monkeypatch.setenv("FRONTEND_BASE_URL", "https://orbitflow.example.com")
     monkeypatch.setenv("AUTO_SEED_DEMO", "false")
+    monkeypatch.setenv("EMAIL_PROVIDER", "smtp")
+    monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
     get_settings.cache_clear()
     try:
         prod_app = create_app(init_db_on_startup=False)
+        prod_app.state.email_provider = InMemoryEmailProvider()
 
         def override_get_db():
             db = db_session_factory()
@@ -277,23 +352,19 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             assert health.headers.get("X-Frame-Options") == "DENY"
             assert "max-age=" in (health.headers.get("Strict-Transport-Security") or "")
 
-            reg_res = prod_client.post(
-                "/api/v1/auth/register",
-                json={
-                    "fullName": "Prod User",
-                    "email": "prod_user@example.com",
-                    "password": "StrongPass123!",
-                },
+            headers, _ = _register(prod_client, "Prod User", "prod_user@example.com")
+            login_res = prod_client.post(
+                "/api/v1/auth/login",
+                json={"email": "prod_user@example.com", "password": "StrongPass123!"},
             )
-            assert reg_res.status_code == 201
-            assert reg_res.headers.get("Cache-Control") == "no-store"
-            assert "Secure" in reg_res.headers.get("set-cookie", "")
-            headers = {"Authorization": f"Bearer {reg_res.json()['accessToken']}"}
+            assert login_res.status_code == 200
+            assert login_res.headers.get("Cache-Control") == "no-store"
+            assert "Secure" in login_res.headers.get("set-cookie", "")
 
             # Demo reset endpoint does not exist in production
             assert prod_client.post("/api/v1/settings/reset-demo", headers=headers).status_code == 404
 
-            # Production registration cannot hijack an unlinked invited/pre-existing member email
+            # Registering with an invited member's email does NOT link/grant workspace access without verification
             ws = prod_client.post(
                 "/api/v1/workspaces",
                 json={"name": "Prod WS"},
@@ -310,7 +381,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
                 headers=headers,
             )
             assert invite_res.status_code == 201
-            hijack = prod_client.post(
+            stranger_reg = prod_client.post(
                 "/api/v1/auth/register",
                 json={
                     "fullName": "Public Stranger",
@@ -318,7 +389,30 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
                     "password": "StrongPass123!",
                 },
             )
-            assert hijack.status_code == 409
+            assert stranger_reg.status_code == 201
+            assert stranger_reg.json()["user"]["isVerified"] is False
+            assert stranger_reg.json()["user"]["memberId"] is None
+            assert (
+                prod_client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "invited_prod@example.com", "password": "StrongPass123!"},
+                ).status_code
+                == 403
+            )
+
+            # Cross-origin Vercel + Render deployment mode emits SameSite=none + Secure + HttpOnly
+            monkeypatch.setenv("REFRESH_COOKIE_SAMESITE", "none")
+            get_settings.cache_clear()
+            cross_origin_login = prod_client.post(
+                "/api/v1/auth/login",
+                json={"email": "prod_user@example.com", "password": "StrongPass123!"},
+            )
+            assert cross_origin_login.status_code == 200
+            cookie_header = cross_origin_login.headers.get("set-cookie", "")
+            assert "HttpOnly" in cookie_header
+            assert "Secure" in cookie_header
+            assert "samesite=none" in cookie_header.lower()
+            assert "Path=/api/v1/auth" in cookie_header
     finally:
         get_settings.cache_clear()
 

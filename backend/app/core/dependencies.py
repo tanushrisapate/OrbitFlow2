@@ -2,14 +2,17 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.models import User
 from app.repositories import (
     ActivityRepository,
     CommentRepository,
+    EmailVerificationTokenRepository,
     MemberRepository,
     NotificationRepository,
+    PasswordResetTokenRepository,
     ProjectRepository,
     RefreshTokenRepository,
     SettingsRepository,
@@ -22,12 +25,14 @@ from app.services import (
     AnalyticsService,
     AuthService,
     AuthorizationService,
+    EmailService,
     MemberService,
     NotificationService,
     ProjectService,
     SettingsService,
     TaskService,
     WorkspaceService,
+    build_email_provider,
 )
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -72,6 +77,18 @@ def get_user_repository(db: Session = Depends(get_db)) -> UserRepository:
 
 def get_refresh_token_repository(db: Session = Depends(get_db)) -> RefreshTokenRepository:
     return RefreshTokenRepository(db)
+
+
+def get_email_verification_token_repository(
+    db: Session = Depends(get_db),
+) -> EmailVerificationTokenRepository:
+    return EmailVerificationTokenRepository(db)
+
+
+def get_password_reset_token_repository(
+    db: Session = Depends(get_db),
+) -> PasswordResetTokenRepository:
+    return PasswordResetTokenRepository(db)
 
 
 # --- Service providers ---
@@ -162,13 +179,36 @@ def get_settings_service(
     return SettingsService(settings_repo, member_repo, user_repo, authz)
 
 
+def get_email_service(request: Request) -> EmailService:
+    provider = getattr(request.app.state, "email_provider", None)
+    if provider is None:
+        provider = build_email_provider(get_settings())
+        request.app.state.email_provider = provider
+    return EmailService(provider)
+
+
 def get_auth_service(
     user_repo: UserRepository = Depends(get_user_repository),
     refresh_token_repo: RefreshTokenRepository = Depends(get_refresh_token_repository),
     member_repo: MemberRepository = Depends(get_member_repository),
     activity_service: ActivityService = Depends(get_activity_service),
+    verification_token_repo: EmailVerificationTokenRepository = Depends(
+        get_email_verification_token_repository
+    ),
+    password_reset_token_repo: PasswordResetTokenRepository = Depends(
+        get_password_reset_token_repository
+    ),
+    email_service: EmailService = Depends(get_email_service),
 ) -> AuthService:
-    return AuthService(user_repo, refresh_token_repo, member_repo, activity_service)
+    return AuthService(
+        user_repo,
+        refresh_token_repo,
+        member_repo,
+        activity_service,
+        verification_token_repo,
+        password_reset_token_repo,
+        email_service,
+    )
 
 
 # --- Authentication dependencies ---

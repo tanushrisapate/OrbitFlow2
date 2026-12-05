@@ -10,22 +10,32 @@ export default function AuthScreen() {
     setShowLanding,
     loginUser,
     registerUser,
+    resendVerificationEmail,
+    navigateAuthView,
+    authViewEmail,
     sessionExpiredMessage,
     clearSessionExpiredMessage,
   } = useOrbit()
 
   const [mode, setMode] = useState(authPromptTab || 'login')
   const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(authViewEmail || '')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [resending, setResending] = useState(false)
   const [serverError, setServerError] = useState('')
+  const [unverifiedNotice, setUnverifiedNotice] = useState(false)
+  const [pendingVerificationEmail, setPendingVerificationEmail] = useState('')
+  const [pendingMessage, setPendingMessage] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
 
   const switchMode = (nextMode) => {
     setMode(nextMode)
     setAuthPromptTab(nextMode)
     setServerError('')
+    setUnverifiedNotice(false)
+    setPendingVerificationEmail('')
+    setPendingMessage('')
     setFieldErrors({})
   }
 
@@ -55,14 +65,21 @@ export default function AuthScreen() {
 
     setSubmitting(true)
     setServerError('')
+    setUnverifiedNotice(false)
     clearSessionExpiredMessage()
     try {
       if (mode === 'register') {
-        await registerUser({
+        const reg = await registerUser({
           fullName: cleanName,
           email: cleanEmail,
           password,
         })
+        setPendingVerificationEmail(reg?.email || cleanEmail)
+        setPendingMessage(
+          reg?.detail ||
+            'Account created! Please check your email and click the verification link before signing in.',
+        )
+        setPassword('')
       } else {
         await loginUser({
           email: cleanEmail,
@@ -70,13 +87,106 @@ export default function AuthScreen() {
         })
       }
     } catch (err) {
-      setServerError(err?.message || 'Authentication failed. Please try again.')
+      const msg = err?.message || 'Authentication failed. Please try again.'
+      setServerError(msg)
+      if (err?.status === 403 && msg.toLowerCase().includes('verify')) {
+        setUnverifiedNotice(true)
+      }
     } finally {
       setSubmitting(false)
     }
   }
 
+  const handleQuickResend = async () => {
+    const targetEmail = (pendingVerificationEmail || email).trim()
+    if (!targetEmail || resending) return
+    setResending(true)
+    setServerError('')
+    try {
+      const res = await resendVerificationEmail(targetEmail)
+      setPendingMessage(
+        res?.detail ||
+          'If an unverified account exists for that email, a verification link has been sent.',
+      )
+    } catch (err) {
+      setServerError(err?.message || 'Unable to resend verification email.')
+    } finally {
+      setResending(false)
+    }
+  }
+
   const displayError = serverError || sessionExpiredMessage
+
+  if (pendingVerificationEmail) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card">
+          <div className="auth-brand">
+            <span className="auth-brand-logo">
+              <i className="fa-solid fa-circle-nodes"></i>
+              <span>Orbit Flow</span>
+            </span>
+            <button
+              type="button"
+              className="text-link-btn"
+              onClick={() => setShowLanding(true)}
+            >
+              &larr; Home
+            </button>
+          </div>
+
+          <h2 className="auth-screen-title">Check your email</h2>
+          <div className="auth-success" role="status">
+            <i className="fa-solid fa-envelope-circle-check"></i>
+            <span>{pendingMessage}</span>
+          </div>
+          <p className="auth-screen-desc">
+            Verification link sent to <strong>{pendingVerificationEmail}</strong>. Once verified,
+            you can sign in to access your workspaces.
+          </p>
+
+          {serverError && (
+            <div className="auth-alert" role="alert">
+              {serverError}
+            </div>
+          )}
+
+          <div className="auth-actions-stack">
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              disabled={resending}
+              onClick={handleQuickResend}
+            >
+              {resending ? 'Resending...' : 'Resend Verification Email'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              style={{ width: '100%', justifyContent: 'center' }}
+              onClick={() =>
+                navigateAuthView('verify-email', { email: pendingVerificationEmail })
+              }
+            >
+              Verify with Token
+            </button>
+            <button
+              type="button"
+              className="text-link-btn"
+              style={{ alignSelf: 'center', marginTop: 4 }}
+              onClick={() => {
+                setPendingVerificationEmail('')
+                switchMode('login')
+              }}
+            >
+              Back to Sign In
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="auth-page">
@@ -192,6 +302,25 @@ export default function AuthScreen() {
                 : 'Sign In'}
           </button>
         </form>
+
+        <div className="auth-links-row">
+          {mode === 'login' && (
+            <button
+              type="button"
+              className="auth-link-inline"
+              onClick={() => navigateAuthView('forgot-password', { email })}
+            >
+              Forgot password?
+            </button>
+          )}
+          <button
+            type="button"
+            className={`auth-link-inline ${unverifiedNotice ? 'active-link' : ''}`}
+            onClick={() => navigateAuthView('resend-verification', { email })}
+          >
+            Resend verification email
+          </button>
+        </div>
 
         {import.meta.env.DEV && (
           <div className="auth-hint">

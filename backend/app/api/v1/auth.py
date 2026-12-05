@@ -6,12 +6,17 @@ from app.core.exceptions import UnauthorizedError
 from app.models import User
 from app.schemas import (
     AuthResponse,
+    ForgotPasswordRequest,
     LoginRequest,
     LogoutRequest,
     MessageResponse,
     RefreshRequest,
     RegisterRequest,
+    RegisterResponse,
+    ResendVerificationRequest,
+    ResetPasswordRequest,
     UserResponse,
+    VerifyEmailRequest,
 )
 from app.services import AuthService
 
@@ -52,17 +57,65 @@ def _extract_refresh_token(request: Request, body_token: str | None) -> str:
 
 @router.post(
     "/register",
-    response_model=AuthResponse,
+    response_model=RegisterResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit_auth("register"))],
 )
 def register(
     payload: RegisterRequest,
+    service: AuthService = Depends(get_auth_service),
+) -> RegisterResponse:
+    return service.register(payload)
+
+
+@router.post(
+    "/verify-email",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth("verify_email"))],
+)
+def verify_email(
+    payload: VerifyEmailRequest,
+    service: AuthService = Depends(get_auth_service),
+) -> MessageResponse:
+    return service.verify_email(payload)
+
+
+@router.post(
+    "/resend-verification",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth("resend_verification"))],
+)
+def resend_verification(
+    payload: ResendVerificationRequest,
+    service: AuthService = Depends(get_auth_service),
+) -> MessageResponse:
+    return service.resend_verification(payload)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth("forgot_password"))],
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    service: AuthService = Depends(get_auth_service),
+) -> MessageResponse:
+    return service.forgot_password(payload)
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+    dependencies=[Depends(rate_limit_auth("reset_password"))],
+)
+def reset_password(
+    payload: ResetPasswordRequest,
     response: Response,
     service: AuthService = Depends(get_auth_service),
-) -> AuthResponse:
-    result = service.register(payload)
-    _set_refresh_cookie(response, result.refresh_token)
+) -> MessageResponse:
+    result = service.reset_password(payload)
+    _clear_refresh_cookie(response)
     return result
 
 

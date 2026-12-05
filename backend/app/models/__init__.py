@@ -1,8 +1,10 @@
 from app.models.entities import (
     Activity,
     Comment,
+    EmailVerificationToken,
     Member,
     Notification,
+    PasswordResetToken,
     Project,
     ProjectMember,
     RefreshToken,
@@ -16,8 +18,10 @@ from app.models.entities import (
 __all__ = [
     "Activity",
     "Comment",
+    "EmailVerificationToken",
     "Member",
     "Notification",
+    "PasswordResetToken",
     "Project",
     "ProjectMember",
     "RefreshToken",

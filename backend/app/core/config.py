@@ -1,6 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -37,6 +38,20 @@ class Settings(BaseSettings):
     auth_rate_limit_max_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
     trust_proxy_headers: bool = False
+    frontend_base_url: str = "http://localhost:5173"
+    email_verification_expire_hours: int = 24
+    password_reset_expire_minutes: int = 20
+    email_provider: Literal["local", "memory", "smtp"] = "local"
+    email_local_outbox_dir: str = str(BASE_DIR / ".dev_emails")
+    email_from: str = "no-reply@orbitflow.local"
+    email_from_name: str = "Orbit Flow"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    smtp_timeout_seconds: int = 10
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_timeout: int = 30
@@ -99,6 +114,38 @@ class Settings(BaseSettings):
                 raise ValueError("SameSite=None requires Secure=True cookies.")
             if self.auto_seed_demo is True:
                 raise ValueError("AUTO_SEED_DEMO must be disabled in production.")
+            if self.email_provider != "smtp":
+                raise ValueError(
+                    "EMAIL_PROVIDER must be set to 'smtp' in production."
+                )
+            if not self.smtp_host.strip() or not self.email_from.strip():
+                raise ValueError(
+                    "SMTP_HOST and EMAIL_FROM must be configured in production."
+                )
+            if not (self.smtp_use_tls or self.smtp_use_ssl):
+                raise ValueError(
+                    "SMTP_USE_TLS or SMTP_USE_SSL must be enabled in production."
+                )
+            parsed_frontend = urlparse(self.frontend_base_url.strip())
+            frontend_origin = (
+                f"{parsed_frontend.scheme}://{parsed_frontend.netloc}"
+                if parsed_frontend.scheme and parsed_frontend.netloc
+                else ""
+            )
+            if (
+                parsed_frontend.scheme != "https"
+                or not parsed_frontend.netloc
+                or parsed_frontend.query
+                or parsed_frontend.fragment
+                or parsed_frontend.hostname in {"localhost", "127.0.0.1"}
+            ):
+                raise ValueError(
+                    "FRONTEND_BASE_URL must be a valid non-local HTTPS URL in production."
+                )
+            if frontend_origin not in origins:
+                raise ValueError(
+                    "FRONTEND_BASE_URL origin must be included in CORS_ORIGINS in production."
+                )
         return self
 
 

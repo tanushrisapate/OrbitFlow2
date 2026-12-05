@@ -24,9 +24,10 @@ class SlidingWindowRateLimiter:
     def _resolve_client_ip(self, request: Request) -> str:
         if self.trust_proxy_headers:
             forwarded = request.headers.get("x-forwarded-for", "")
-            first_hop = forwarded.split(",", 1)[0].strip()
-            if first_hop:
-                return first_hop
+            hops = [ip.strip() for ip in forwarded.split(",") if ip.strip()]
+            if hops:
+                # Use the rightmost IP added by the trusted edge proxy to resist client-injected prefixes.
+                return hops[-1]
         return request.client.host if request.client else "unknown"
 
     def check(self, request: Request, scope: str) -> None:

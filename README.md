@@ -52,14 +52,13 @@ The application follows a layered backend architecture with separate API, servic
 - Done
 
 ### 4. Authentication and Security
-- User registration and login.
+- User registration with mandatory email verification (unverified accounts are restricted from protected endpoints).
+- Single-use SHA-256 hashed verification tokens (`24` hour default expiry) and anti-enumeration resend flow.
+- Forgot password and reset password flow with `20` minute single-use hashed tokens and full refresh-session revocation.
 - Password hashing using Argon2id.
-- JWT-based access authentication.
-- Short-lived access tokens.
-- Refresh-token rotation.
-- Refresh-token revocation and replay detection.
-- Authenticated user profile endpoint.
-- Session restoration through an HttpOnly refresh-token cookie.
+- JWT-based access authentication with short-lived access tokens and HttpOnly refresh-token rotation + replay detection.
+- Configurable email provider abstraction (`local` development file outbox or production `smtp` over TLS/SSL).
+- Auth endpoint sliding-window rate limiting across registration, verification, login, refresh, and password recovery.
 
 ### 5. Role-Based Access Control (RBAC)
 
@@ -361,7 +360,19 @@ ACCESS_TOKEN_EXPIRE_MINUTES=15
 REFRESH_TOKEN_EXPIRE_DAYS=7
 
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+
+FRONTEND_BASE_URL=http://localhost:5173
+
+EMAIL_PROVIDER=local
+
+EMAIL_FROM=no-reply@orbitflow.local
+
+EMAIL_VERIFICATION_EXPIRE_HOURS=24
+
+PASSWORD_RESET_EXPIRE_MINUTES=20
 ```
+
+In development, `EMAIL_PROVIDER=local` writes verification and password-reset emails as JSON files to `backend/.dev_emails/` without logging tokens. You can also test real SMTP delivery locally by setting `EMAIL_PROVIDER=smtp` against a local SMTP catcher such as Mailpit (`SMTP_HOST=localhost`, `SMTP_PORT=1025`, `SMTP_USE_TLS=false`). In production (`APP_ENV=production`), `EMAIL_PROVIDER=smtp`, `SMTP_HOST`, and `EMAIL_FROM` are required.
 
 Replace the example credentials and secret with your local values.
 
@@ -490,8 +501,12 @@ The REST API is versioned under:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/auth/register` | Register a new account |
-| POST | `/auth/login` | Authenticate a user |
+| POST | `/auth/register` | Register a new unverified account and send verification email |
+| POST | `/auth/verify-email` | Verify account ownership using single-use verification token |
+| POST | `/auth/resend-verification` | Resend email verification link (anti-enumeration response) |
+| POST | `/auth/forgot-password` | Request a password reset email (anti-enumeration response) |
+| POST | `/auth/reset-password` | Reset password with single-use token and revoke all sessions |
+| POST | `/auth/login` | Authenticate a verified user |
 | POST | `/auth/refresh` | Refresh the access token |
 | POST | `/auth/logout` | Revoke the refresh session |
 | GET | `/auth/me` | Get the authenticated user |
@@ -562,19 +577,17 @@ The backend test suite covers:
 
 ## Security Considerations
 
-Security is enforced at the backend level.
+Security is enforced at the backend level:
 
 - Passwords are hashed using Argon2id.
-- Access tokens use JWT authentication.
-- Refresh tokens are stored as SHA-256 hashes.
-- Refresh-token rotation and replay detection are implemented.
-- Refresh sessions use HttpOnly cookies.
-- Workspace access is checked through centralized authorization logic.
-- Repository queries are scoped to accessible workspaces.
-- Owner/Admin/Member permissions are enforced by the API.
-- Environment secrets are kept outside version control.
+- New accounts require email verification before signing in or accessing protected endpoints; invited `Member` records are linked only after verification.
+- Email verification (`24h` default) and password reset (`20m` default) tokens are single-use, cryptographically random, stored only as SHA-256 hashes, and never logged or returned in API responses.
+- Password reset revokes all active refresh sessions and clears cookies.
+- Access tokens use short-lived JWT authentication; refresh tokens use HttpOnly cookies with rotation and replay detection.
+- Workspace-level and project-level RBAC are enforced by centralized backend authorization services.
+- Environment secrets are kept outside version control (`backend/.env`, `frontend/.env.local`, `backend/.dev_emails/`).
 
-Before production deployment, configure HTTPS, secure cookie settings, production CORS origins, strong environment secrets, database backups, and appropriate request rate limiting.
+For production deployment configuration (required environment variables, SMTP TLS setup, least-privilege PostgreSQL roles, and backup/recovery guidance), see [`docs/production-security.md`](docs/production-security.md).
 
 ---
 
@@ -585,11 +598,11 @@ Before production deployment, configure HTTPS, secure cookie settings, productio
 | 1 | Backend architecture and repository pattern | Completed |
 | 2 | PostgreSQL integration and migrations | Completed |
 | 3 | Authentication and JWT sessions | Completed |
-| 4 | Authorization and workspace RBAC | Completed |
+| 4 | Authorization and workspace/project RBAC | Completed |
 | 5 | Frontend and backend integration | Completed |
-| 6 | Testing, QA, and security review | In progress |
-| 7 | Production deployment | Upcoming |
-| 8 | Final improvements and enhancements | Upcoming |
+| 6 | Email verification, password reset & security hardening | Completed |
+| 7 | CI/CD & automated testing | Completed |
+| 8 | Production deployment | Upcoming |
 
 ---
 
@@ -598,13 +611,9 @@ Before production deployment, configure HTTPS, secure cookie settings, productio
 Potential areas for further development:
 
 - Production deployment and managed database hosting.
-- Automated CI/CD pipeline.
-- Password reset and email verification.
 - Real-time collaboration and notifications.
 - File attachments for tasks and projects.
-- Advanced search and filtering.
-- Improved analytics and reporting.
-- Expanded automated end-to-end test coverage.
+- Advanced analytics and reporting.
 
 ---
 

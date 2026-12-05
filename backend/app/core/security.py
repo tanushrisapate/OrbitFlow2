@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.core.exceptions import UnauthorizedError
 
 _password_hasher = PasswordHasher()
+_DUMMY_PASSWORD_HASH = _password_hasher.hash("orbitflow-timing-mitigation-dummy-secret")
 
 
 def hash_password(password: str) -> str:
@@ -24,6 +25,11 @@ def verify_password(password: str, password_hash: str) -> bool:
         return _password_hasher.verify(password_hash, password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+
+
+def dummy_verify_password(password: str) -> None:
+    """Execute a constant-shape Argon2id check for unknown-user login timing parity."""
+    verify_password(password, _DUMMY_PASSWORD_HASH)
 
 
 def create_access_token(

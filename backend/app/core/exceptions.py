@@ -39,6 +39,11 @@ class ForbiddenError(AppError):
         super().__init__(detail=detail, status_code=status.HTTP_403_FORBIDDEN)
 
 
+class ServiceUnavailableError(AppError):
+    def __init__(self, detail: str = "Service temporarily unavailable.") -> None:
+        super().__init__(detail=detail, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register centralized JSON exception handlers matching the API contract."""
 
