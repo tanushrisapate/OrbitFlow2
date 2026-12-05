@@ -36,11 +36,14 @@ class Settings(BaseSettings):
     refresh_cookie_path: str = "/api/v1/auth"
     auth_rate_limit_max_requests: int = 10
     auth_rate_limit_window_seconds: int = 60
+    trust_proxy_headers: bool = False
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_timeout: int = 30
     db_pool_recycle: int = 1800
-    auto_seed_demo: bool = True
+    db_ssl_mode: Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] | None = None
+    log_level: str = "INFO"
+    auto_seed_demo: bool | None = None
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
@@ -61,7 +64,13 @@ class Settings(BaseSettings):
     def resolved_refresh_cookie_secure(self) -> bool:
         if self.refresh_cookie_secure is not None:
             return self.refresh_cookie_secure
-        return self.app_env.lower() == "production"
+        return self.app_env.strip().lower() == "production"
+
+    @property
+    def resolved_auto_seed_demo(self) -> bool:
+        if not self.is_development:
+            return False
+        return True if self.auto_seed_demo is None else self.auto_seed_demo
 
     @property
     def sqlalchemy_database_url(self) -> str:
@@ -74,7 +83,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
-        if self.app_env.lower() == "production":
+        if self.app_env.strip().lower() == "production":
             if self.secret_key in WEAK_SECRET_VALUES or len(self.secret_key) < 32:
                 raise ValueError(
                     "SECRET_KEY must be at least 32 characters and not a placeholder in production."
@@ -84,8 +93,12 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "CORS_ORIGINS must specify explicit trusted origins (no '*') in production."
                 )
+            if self.refresh_cookie_secure is False:
+                raise ValueError("REFRESH_COOKIE_SECURE cannot be disabled in production.")
             if self.refresh_cookie_samesite == "none" and not self.resolved_refresh_cookie_secure:
                 raise ValueError("SameSite=None requires Secure=True cookies.")
+            if self.auto_seed_demo is True:
+                raise ValueError("AUTO_SEED_DEMO must be disabled in production.")
         return self
 
 

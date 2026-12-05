@@ -8,14 +8,29 @@ from fastapi import HTTPException, Request, status
 class SlidingWindowRateLimiter:
     """In-memory per-IP sliding-window rate limiter for auth endpoints."""
 
-    def __init__(self, max_requests: int = 10, window_seconds: int = 60) -> None:
+    def __init__(
+        self,
+        max_requests: int = 10,
+        window_seconds: int = 60,
+        *,
+        trust_proxy_headers: bool = False,
+    ) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self.trust_proxy_headers = trust_proxy_headers
         self._hits: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
 
+    def _resolve_client_ip(self, request: Request) -> str:
+        if self.trust_proxy_headers:
+            forwarded = request.headers.get("x-forwarded-for", "")
+            first_hop = forwarded.split(",", 1)[0].strip()
+            if first_hop:
+                return first_hop
+        return request.client.host if request.client else "unknown"
+
     def check(self, request: Request, scope: str) -> None:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = self._resolve_client_ip(request)
         key = f"{scope}:{client_ip}"
         now = time.monotonic()
         cutoff = now - self.window_seconds
@@ -32,3 +47,8 @@ class SlidingWindowRateLimiter:
                     headers={"Retry-After": str(retry_after)},
                 )
             bucket.append(now)
+            # Prune stale keys periodically to bound memory under scan traffic.
+            if len(self._hits) > 1024:
+                stale_keys = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+                for stale_key in stale_keys:
+                    del self._hits[stale_key]

@@ -190,6 +190,7 @@ def test_unknown_routes_and_demo_reset(authed_client, auth_headers_factory, db_s
 def test_demo_reset_requires_owner_and_disabled_in_production(
     client, auth_headers_factory, db_session_factory, monkeypatch
 ):
+    owner_h = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
     member_h = auth_headers_factory("aarav@orbitflow.com", "Aarav Anand")
     admin_h = auth_headers_factory("neha@orbitflow.com", "Neha Kulkarni")
     outsider_h = auth_headers_factory("no.ws@orbitflow.com", "No Workspace User")
@@ -202,6 +203,7 @@ def test_demo_reset_requires_owner_and_disabled_in_production(
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "prod-secret-key-at-least-32-chars-long-123456")
     monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
+    monkeypatch.setenv("AUTO_SEED_DEMO", "false")
     get_settings.cache_clear()
     try:
         prod_app = create_app(init_db_on_startup=False)
@@ -215,11 +217,16 @@ def test_demo_reset_requires_owner_and_disabled_in_production(
 
         prod_app.dependency_overrides[get_db] = override_db
         with TestClient(prod_app) as prod_client:
-            owner_h = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+            login_res = prod_client.post(
+                "/api/v1/auth/login",
+                json={"email": "tanushri@orbitflow.com", "password": "StrongPass123!"},
+            )
+            assert login_res.status_code == 200
+            prod_owner_h = {"Authorization": f"Bearer {login_res.json()['accessToken']}"}
             # /settings still works in production, /settings/reset-demo does not exist
-            assert prod_client.get("/api/v1/settings", headers=owner_h).status_code == 200
+            assert prod_client.get("/api/v1/settings", headers=prod_owner_h).status_code == 200
             prod_reset = prod_client.post(
-                "/api/v1/settings/reset-demo", headers=owner_h
+                "/api/v1/settings/reset-demo", headers=prod_owner_h
             )
             assert prod_reset.status_code == 404
             route_paths = {getattr(r, "path", "") for r in prod_app.routes}

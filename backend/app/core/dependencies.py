@@ -80,8 +80,11 @@ def get_authorization_service(
     project_repo: ProjectRepository = Depends(get_project_repository),
     task_repo: TaskRepository = Depends(get_task_repository),
     member_repo: MemberRepository = Depends(get_member_repository),
+    user_repo: UserRepository = Depends(get_user_repository),
 ) -> AuthorizationService:
-    return AuthorizationService(workspace_repo, project_repo, task_repo, member_repo)
+    return AuthorizationService(
+        workspace_repo, project_repo, task_repo, member_repo, user_repo
+    )
 
 
 def get_activity_service(

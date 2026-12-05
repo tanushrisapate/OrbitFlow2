@@ -227,8 +227,25 @@ def test_security_idor_settings_and_notification_isolation(client):
         assert client.patch(f"/api/v1/notifications/{notif_id}/read", headers=bob_h).status_code == 403
 
 
-def test_security_production_mode_disables_reset_demo(db_session_factory, monkeypatch):
-    from app.core.config import get_settings
+def test_security_production_mode_hardening_and_headers(db_session_factory, monkeypatch):
+    import pytest
+    from app.core.config import Settings, get_settings
+
+    # Production config rejects insecure defaults
+    with pytest.raises(ValueError, match="AUTO_SEED_DEMO"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            auto_seed_demo=True,
+        )
+    with pytest.raises(ValueError, match="REFRESH_COOKIE_SECURE"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            refresh_cookie_secure=False,
+        )
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "production-grade-secret-key-at-least-32-bytes")
@@ -247,8 +264,207 @@ def test_security_production_mode_disables_reset_demo(db_session_factory, monkey
 
         prod_app.dependency_overrides[get_db] = override_get_db
         with TestClient(prod_app) as prod_client:
-            headers, _ = _register(prod_client, "Prod User", "prod_user@example.com")
-            res = prod_client.post("/api/v1/settings/reset-demo", headers=headers)
-            assert res.status_code == 404
+            # OpenAPI/Swagger endpoints are disabled in production
+            assert prod_client.get("/docs").status_code == 404
+            assert prod_client.get("/redoc").status_code == 404
+            assert prod_client.get("/openapi.json").status_code == 404
+
+            # Health endpoint exposes no secrets and sets security headers
+            health = prod_client.get("/health")
+            assert health.status_code == 200
+            assert health.json() == {"status": "ok"}
+            assert health.headers.get("X-Content-Type-Options") == "nosniff"
+            assert health.headers.get("X-Frame-Options") == "DENY"
+            assert "max-age=" in (health.headers.get("Strict-Transport-Security") or "")
+
+            reg_res = prod_client.post(
+                "/api/v1/auth/register",
+                json={
+                    "fullName": "Prod User",
+                    "email": "prod_user@example.com",
+                    "password": "StrongPass123!",
+                },
+            )
+            assert reg_res.status_code == 201
+            assert reg_res.headers.get("Cache-Control") == "no-store"
+            assert "Secure" in reg_res.headers.get("set-cookie", "")
+            headers = {"Authorization": f"Bearer {reg_res.json()['accessToken']}"}
+
+            # Demo reset endpoint does not exist in production
+            assert prod_client.post("/api/v1/settings/reset-demo", headers=headers).status_code == 404
+
+            # Production registration cannot hijack an unlinked invited/pre-existing member email
+            ws = prod_client.post(
+                "/api/v1/workspaces",
+                json={"name": "Prod WS"},
+                headers=headers,
+            ).json()
+            invite_res = prod_client.post(
+                "/api/v1/members",
+                json={
+                    "name": "Invited Teammate",
+                    "email": "invited_prod@example.com",
+                    "role": "Member",
+                    "workspaceIds": [ws["id"]],
+                },
+                headers=headers,
+            )
+            assert invite_res.status_code == 201
+            hijack = prod_client.post(
+                "/api/v1/auth/register",
+                json={
+                    "fullName": "Public Stranger",
+                    "email": "invited_prod@example.com",
+                    "password": "StrongPass123!",
+                },
+            )
+            assert hijack.status_code == 409
     finally:
         get_settings.cache_clear()
+
+
+def test_security_member_removal_escalation_cross_tenant_idor_and_rate_limits(client):
+    alice_h, alice_payload = _register(client, "Alice Tenant", "alice_tenant@example.com")
+    bob_h, bob_payload = _register(client, "Bob Tenant", "bob_tenant@example.com")
+    carol_h, carol_payload = _register(client, "Carol Outsider", "carol_outsider@example.com")
+    bob_id = bob_payload["user"]["memberId"]
+    carol_id = carol_payload["user"]["memberId"]
+
+    ws = client.post(
+        "/api/v1/workspaces",
+        json={"name": "Alice Security WS"},
+        headers=alice_h,
+    ).json()
+
+    # Cross-tenant member management IDOR: Alice cannot edit or delete Carol (zero-workspace public user)
+    assert (
+        client.patch(
+            f"/api/v1/members/{carol_id}",
+            json={"name": "Hijacked Carol"},
+            headers=alice_h,
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/api/v1/members/{carol_id}", headers=alice_h).status_code == 403
+
+    # Invite Bob as workspace Member and create a project with Bob as Member
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws['id']}/members",
+            json={"memberId": bob_id, "role": "Member"},
+            headers=alice_h,
+        ).status_code
+        == 201
+    )
+    proj = client.post(
+        "/api/v1/projects",
+        json={"workspaceId": ws["id"], "name": "Protected Project", "memberIds": [bob_id]},
+        headers=alice_h,
+    ).json()
+    task = client.post(
+        "/api/v1/tasks",
+        json={"projectId": proj["id"], "title": "Tenant Task"},
+        headers=alice_h,
+    ).json()
+
+    # Cross-tenant assignee & comment author IDOR blocked
+    assert (
+        client.post(
+            "/api/v1/tasks",
+            json={"projectId": proj["id"], "title": "Bad Cross Assignee", "assigneeId": carol_id},
+            headers=alice_h,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/v1/tasks/{task['id']}",
+            json={"assigneeId": carol_id},
+            headers=alice_h,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/tasks/{task['id']}/comments",
+            json={"text": "Spoofed comment", "authorId": carol_id},
+            headers=alice_h,
+        ).status_code
+        == 403
+    )
+
+    # Project role escalation blocked: Member cannot promote self; Admin cannot assign "Owner"
+    assert (
+        client.patch(
+            f"/api/v1/projects/{proj['id']}/members/{bob_id}",
+            json={"role": "Admin"},
+            headers=bob_h,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/v1/projects/{proj['id']}/members/{bob_id}",
+            json={"role": "Owner"},
+            headers=alice_h,
+        ).status_code
+        == 422
+    )
+
+    # Removed project member immediately loses project & task access
+    assert (
+        client.delete(
+            f"/api/v1/projects/{proj['id']}/members/{bob_id}",
+            headers=alice_h,
+        ).status_code
+        == 204
+    )
+    assert client.get(f"/api/v1/projects/{proj['id']}", headers=bob_h).status_code == 403
+    assert client.get(f"/api/v1/tasks/{task['id']}", headers=bob_h).status_code == 403
+
+    # Re-add Bob to project, then remove Bob from workspace -> immediately loses workspace, project, and task access
+    assert (
+        client.post(
+            f"/api/v1/projects/{proj['id']}/members",
+            json={"memberId": bob_id, "role": "Member"},
+            headers=alice_h,
+        ).status_code
+        == 201
+    )
+    assert (
+        client.delete(
+            f"/api/v1/workspaces/{ws['id']}/members/{bob_id}",
+            headers=alice_h,
+        ).status_code
+        == 204
+    )
+    assert client.get(f"/api/v1/workspaces/{ws['id']}", headers=bob_h).status_code == 403
+    assert client.get(f"/api/v1/projects/{proj['id']}", headers=bob_h).status_code == 403
+    assert client.get(f"/api/v1/tasks/{task['id']}", headers=bob_h).status_code == 403
+
+    # Registration abuse rate limiting + untrusted X-Forwarded-For cannot bypass limit
+    client.app.state.auth_rate_limiter._hits.clear()
+    for idx in range(10):
+        resp = client.post(
+            "/api/v1/auth/register",
+            json={
+                "fullName": f"Rate User {idx}",
+                "email": f"rate_user_{idx}@example.com",
+                "password": "StrongPassword123!",
+            },
+            headers={"X-Forwarded-For": f"10.0.0.{idx + 1}"},
+        )
+        assert resp.status_code == 201
+
+    limited = client.post(
+        "/api/v1/auth/register",
+        json={
+            "fullName": "Rate Limited",
+            "email": "rate_limited_11@example.com",
+            "password": "StrongPassword123!",
+        },
+        headers={"X-Forwarded-For": "198.51.100.99"},
+    )
+    assert limited.status_code == 429
+    assert "retry-after" in {k.lower() for k in limited.headers.keys()}
+

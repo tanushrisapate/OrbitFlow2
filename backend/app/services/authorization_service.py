@@ -1,6 +1,12 @@
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models import Member, Project, Task, Workspace, WorkspaceMember
-from app.repositories import MemberRepository, ProjectRepository, TaskRepository, WorkspaceRepository
+from app.repositories import (
+    MemberRepository,
+    ProjectRepository,
+    TaskRepository,
+    UserRepository,
+    WorkspaceRepository,
+)
 from app.seed import DEFAULT_OWNER_ID
 
 WORKSPACE_MANAGE_ROLES = {"Owner", "Admin"}
@@ -21,11 +27,13 @@ class AuthorizationService:
         project_repo: ProjectRepository,
         task_repo: TaskRepository,
         member_repo: MemberRepository,
+        user_repo: UserRepository | None = None,
     ) -> None:
         self.workspace_repo = workspace_repo
         self.project_repo = project_repo
         self.task_repo = task_repo
         self.member_repo = member_repo
+        self.user_repo = user_repo
 
     def get_effective_role(self, workspace: Workspace, membership: WorkspaceMember | None) -> str | None:
         """Resolve a member's effective workspace role, honoring Workspace.owner_id."""
@@ -151,6 +159,12 @@ class AuthorizationService:
 
         admin_ws_ids = self.require_any_admin_workspace(actor_member_id)
         target_ws_ids = self.workspace_repo.list_workspace_ids_for_member(target_member_id)
-        if target_ws_ids and not (admin_ws_ids & target_ws_ids):
-            raise ForbiddenError("You do not have permission to manage this member.")
+        if not (admin_ws_ids & target_ws_ids):
+            linked_user = (
+                self.user_repo.get_by_member_id(target_member_id)
+                if self.user_repo is not None
+                else None
+            )
+            if target_ws_ids or linked_user is not None:
+                raise ForbiddenError("You do not have permission to manage this member.")
         return member

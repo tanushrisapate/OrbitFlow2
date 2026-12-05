@@ -63,6 +63,8 @@ class AuthService:
             raise ConflictError("An account with this email already exists.")
 
         member = self.member_repo.get_by_email(clean_email)
+        if member is not None and not get_settings().is_development:
+            raise ConflictError("An account with this email already exists.")
         if member is None:
             member = Member(
                 id=make_id("m"),

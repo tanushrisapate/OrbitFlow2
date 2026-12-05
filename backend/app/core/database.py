@@ -20,8 +20,10 @@ def build_engine(database_url: str) -> Engine:
         else database_url
     )
     is_sqlite = normalized_url.startswith("sqlite")
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
     cfg = get_settings()
+    connect_args: dict[str, object] = {"check_same_thread": False} if is_sqlite else {}
+    if not is_sqlite and cfg.db_ssl_mode and "sslmode=" not in normalized_url:
+        connect_args["sslmode"] = cfg.db_ssl_mode
     engine_kwargs = (
         {
             "pool_pre_ping": True,

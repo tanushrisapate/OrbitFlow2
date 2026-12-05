@@ -193,12 +193,15 @@ export default function AuthScreen() {
           </button>
         </form>
 
-        <div className="auth-hint">
-          <strong>Demo accounts:</strong> Seeded team emails (such as{' '}
-          <code>tanushri@orbitflow.com</code>, <code>neha@orbitflow.com</code>, or{' '}
-          <code>aarav@orbitflow.com</code>) can set a password once via{' '}
-          <strong>Create Account</strong>, or register any new email to start an isolated workspace.
-        </div>
+        {import.meta.env.DEV && (
+          <div className="auth-hint">
+            <strong>Demo accounts:</strong> Seeded team emails (such as{' '}
+            <code>tanushri@orbitflow.com</code>, <code>neha@orbitflow.com</code>, or{' '}
+            <code>aarav@orbitflow.com</code>) can set a password once via{' '}
+            <strong>Create Account</strong>, or register any new email to start an isolated
+            workspace.
+          </div>
+        )}
       </div>
     </div>
   )
