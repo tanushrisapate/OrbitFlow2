@@ -626,6 +626,39 @@ def test_require_email_verification_setting_defaults_and_optional_auto_login(
         assert login_res.status_code == 200
         assert login_res.json()["user"]["isVerified"] is True
         assert "refreshToken" not in login_res.json()
+
+        # Duplicate email still returns 409 and rate limiting remains enforced when verification is disabled.
+        dup_res = client.post(
+            "/api/v1/auth/register",
+            json={
+                "fullName": "Duplicate Friend",
+                "email": instant_email,
+                "password": "InstantPassword123!",
+            },
+        )
+        assert dup_res.status_code == 409
+
+        client.app.state.auth_rate_limiter._hits.clear()
+        for idx in range(10):
+            resp = client.post(
+                "/api/v1/auth/register",
+                json={
+                    "fullName": f"Rate Friend {idx}",
+                    "email": f"rate_friend_{idx}@orbitflow.com",
+                    "password": "InstantPassword123!",
+                },
+            )
+            assert resp.status_code == 201
+        limited_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "fullName": "Rate Friend 10",
+                "email": "rate_friend_10@orbitflow.com",
+                "password": "InstantPassword123!",
+            },
+        )
+        assert limited_reg.status_code == 429
+        assert "retry-after" in {k.lower() for k in limited_reg.headers.keys()}
     finally:
         monkeypatch.delenv("REQUIRE_EMAIL_VERIFICATION", raising=False)
         get_settings.cache_clear()

@@ -559,28 +559,93 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
 
   test('registration auto-authenticates and redirects to dashboard when email verification is disabled', async ({
     page,
-    request,
   }) => {
     const email = uniqueEmail('e2e_instant_reg')
     const password = 'StrongPassword123!'
-    const auth = await registerVerifyAndLoginApi(request, 'Instant Tester', email, password)
+    const nowIso = new Date().toISOString()
+    const accessToken = 'e2e_instant_reg_access_token'
+    const user = {
+      id: 'usr_e2e_instant',
+      email,
+      fullName: 'Instant Tester',
+      isActive: true,
+      isVerified: true,
+      verifiedAt: nowIso,
+      memberId: 'm_e2e_instant',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    }
 
-    await page.route(`${API_URL}/auth/register`, (route) => {
-      if (route.request().method() !== 'POST') {
+    let loginRequested = false
+    let verifyRequested = false
+    const authorizedBootstrapPaths = []
+
+    await page.route(`${API_URL}/**`, async (route) => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const apiPath = url.pathname.replace(/^\/api\/v1/, '')
+
+      if (apiPath === '/health') {
         return route.continue()
       }
+      if (apiPath === '/auth/refresh') {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Refresh token was not provided.' }),
+        })
+      }
+      if (apiPath === '/auth/login') {
+        loginRequested = true
+        return route.abort()
+      }
+      if (apiPath === '/auth/verify-email') {
+        verifyRequested = true
+        return route.abort()
+      }
+      if (apiPath === '/auth/register' && req.method() === 'POST') {
+        return route.fulfill({
+          status: 201,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            detail: 'Registration successful. You are now signed in.',
+            email,
+            verificationRequired: false,
+            accessToken,
+            tokenType: 'bearer',
+            expiresIn: 900,
+            user,
+          }),
+        })
+      }
+
+      if (req.headers()['authorization'] !== `Bearer ${accessToken}`) {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Missing or invalid access token.' }),
+        })
+      }
+
+      authorizedBootstrapPaths.push(apiPath)
+      if (apiPath === '/settings') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            theme: 'light',
+            defaultView: 'dashboard',
+            showToasts: true,
+            compactCards: false,
+            updatedAt: nowIso,
+          }),
+        })
+      }
+
       return route.fulfill({
-        status: 201,
+        status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          detail: 'Registration successful. You are now signed in.',
-          email,
-          verificationRequired: false,
-          accessToken: auth.accessToken,
-          tokenType: 'bearer',
-          expiresIn: auth.expiresIn,
-          user: auth.user,
-        }),
+        body: '[]',
       })
     })
 
@@ -593,6 +658,19 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page).toHaveURL(/\/dashboard$/)
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Check your email' })).toHaveCount(0)
-    await page.unroute(`${API_URL}/auth/register`)
+    expect(loginRequested).toBe(false)
+    expect(verifyRequested).toBe(false)
+    expect(authorizedBootstrapPaths).toEqual(
+      expect.arrayContaining([
+        '/members',
+        '/workspaces',
+        '/projects',
+        '/tasks',
+        '/activities',
+        '/notifications',
+        '/settings',
+      ]),
+    )
+    await page.unroute(`${API_URL}/**`)
   })
 })
