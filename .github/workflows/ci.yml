@@ -56,6 +56,85 @@ jobs:
           alembic upgrade head
           alembic check
 
+      - name: Verify incremental PostgreSQL 17 migration from 33ad0be21921
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://postgres:postgres_ci_password@localhost:5432/orbitflow_ci_upgrade
+        run: |
+          python -c "import psycopg; conn = psycopg.connect('postgresql://postgres:postgres_ci_password@localhost:5432/postgres', autocommit=True); conn.execute('CREATE DATABASE orbitflow_ci_upgrade')"
+          alembic upgrade 33ad0be21921
+          python - <<'PY'
+          import os, psycopg
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      "INSERT INTO members (id, name, initials, email, role, palette_index) VALUES ('m-alice', 'Alice', 'AL', 'alice@example.com', 'Admin', 0)"
+                  )
+                  cur.execute(
+                      "INSERT INTO workspaces (id, owner_id, name, description, theme_id, created_at) VALUES ('ws-1', 'm-alice', 'Product', '', 'product', NOW())"
+                  )
+                  cur.execute(
+                      "INSERT INTO workspace_members (workspace_id, member_id, role, created_at) VALUES ('ws-1', 'm-alice', 'Owner', NOW())"
+                  )
+                  cur.execute(
+                      "INSERT INTO projects (id, workspace_id, name, description, due_date, symbol, variant, created_at) VALUES ('proj-1', 'ws-1', 'Alpha', '', '2026-12-31', 's', 'green', NOW())"
+                  )
+                  cur.execute(
+                      "INSERT INTO project_members (id, project_id, member_id, role, created_at) VALUES ('pm-1', 'proj-1', 'm-alice', 'Owner', NOW())"
+                  )
+                  cur.execute(
+                      "INSERT INTO tasks (id, project_id, title, description, status, priority, due_date, assignee_id, created_at) VALUES ('task-1', 'proj-1', 'First Task', '', 'todo', 'medium', '2026-12-31', 'm-alice', NOW())"
+                  )
+                  cur.execute(
+                      """
+                      INSERT INTO activities (id, type, actor_id, project_id, task_id, message, detail, created_at)
+                      VALUES
+                        ('act-proj', 'task', 'm-alice', 'proj-1', 'task-1', 'created task', 'First Task', NOW()),
+                        ('act-legacy', 'create', 'm-alice', NULL, NULL, 'created a new workspace', 'Legacy WS', NOW()),
+                        ('act-orphan', 'update', 'm-gone', 'proj-gone', 'task-gone', 'deleted a task', 'Ghost', NOW())
+                      """
+                  )
+              conn.commit()
+          PY
+          alembic upgrade head
+          python - <<'PY'
+          import os, psycopg
+
+          with psycopg.connect(os.environ["DATABASE_URL"]) as conn:
+              with conn.cursor() as cur:
+                  cur.execute(
+                      "SELECT id, actor_id, workspace_id, project_id, task_id FROM activities"
+                  )
+                  rows = {r[0]: r[1:] for r in cur.fetchall()}
+                  assert len(rows) == 3, rows
+                  assert rows["act-proj"] == ("m-alice", "ws-1", "proj-1", "task-1"), rows
+                  assert rows["act-legacy"] == ("m-alice", None, None, None), rows
+                  assert rows["act-orphan"] == (None, None, None, None), rows
+
+                  cur.execute(
+                      "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'activities'"
+                  )
+                  act_indexes = {r[0] for r in cur.fetchall()}
+                  assert {"ix_activities_workspace_id", "ix_activities_task_id"}.issubset(act_indexes), act_indexes
+
+                  cur.execute("SELECT to_regclass('public.workspace_invitations')")
+                  assert cur.fetchone()[0] == "workspace_invitations"
+
+                  cur.execute(
+                      "SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'workspace_invitations'"
+                  )
+                  inv_indexes = {r[0] for r in cur.fetchall()}
+                  assert {
+                      "ix_workspace_invitations_workspace_id",
+                      "ix_workspace_invitations_inviter_member_id",
+                      "ix_workspace_invitations_invited_email",
+                      "ix_workspace_invitations_token_hash",
+                      "ix_workspace_invitations_expires_at",
+                  }.issubset(inv_indexes), inv_indexes
+          PY
+          alembic check
+
       - name: Run backend Pytest suite
         working-directory: backend
         run: pytest -v
