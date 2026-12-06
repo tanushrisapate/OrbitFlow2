@@ -1,25 +1,26 @@
 import { useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useOrbit } from '../context/useOrbit'
+import { getSafeRedirectPath } from '../routes/routePaths'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
-export default function AuthScreen() {
+export default function AuthScreen({ initialMode = 'login' }) {
   const {
-    authPromptTab,
     setAuthPromptTab,
-    setShowLanding,
     loginUser,
     registerUser,
     resendVerificationEmail,
-    navigateAuthView,
     authViewEmail,
     sessionExpiredMessage,
     clearSessionExpiredMessage,
   } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
 
-  const [mode, setMode] = useState(authPromptTab || 'login')
+  const mode = initialMode
   const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState(authViewEmail || '')
+  const [email, setEmail] = useState(() => location.state?.email || authViewEmail || '')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [resending, setResending] = useState(false)
@@ -30,13 +31,15 @@ export default function AuthScreen() {
   const [fieldErrors, setFieldErrors] = useState({})
 
   const switchMode = (nextMode) => {
-    setMode(nextMode)
     setAuthPromptTab(nextMode)
     setServerError('')
     setUnverifiedNotice(false)
     setPendingVerificationEmail('')
     setPendingMessage('')
     setFieldErrors({})
+    navigate(nextMode === 'register' ? '/register' : '/login', {
+      state: location.state,
+    })
   }
 
   const handleSubmit = async (e) => {
@@ -85,6 +88,8 @@ export default function AuthScreen() {
           email: cleanEmail,
           password,
         })
+        const redirectTo = getSafeRedirectPath(location.state?.from, '/dashboard')
+        navigate(redirectTo, { replace: true })
       }
     } catch (err) {
       const msg = err?.message || 'Authentication failed. Please try again.'
@@ -129,7 +134,7 @@ export default function AuthScreen() {
             <button
               type="button"
               className="text-link-btn"
-              onClick={() => setShowLanding(true)}
+              onClick={() => navigate('/')}
             >
               &larr; Home
             </button>
@@ -166,7 +171,7 @@ export default function AuthScreen() {
               className="btn-secondary"
               style={{ width: '100%', justifyContent: 'center' }}
               onClick={() =>
-                navigateAuthView('verify-email', { email: pendingVerificationEmail })
+                navigate('/verify-email', { state: { email: pendingVerificationEmail } })
               }
             >
               Verify with Token
@@ -199,7 +204,7 @@ export default function AuthScreen() {
           <button
             type="button"
             className="text-link-btn"
-            onClick={() => setShowLanding(true)}
+            onClick={() => navigate('/')}
           >
             &larr; Home
           </button>
@@ -308,7 +313,7 @@ export default function AuthScreen() {
             <button
               type="button"
               className="auth-link-inline"
-              onClick={() => navigateAuthView('forgot-password', { email })}
+              onClick={() => navigate('/forgot-password', { state: { email } })}
             >
               Forgot password?
             </button>
@@ -316,7 +321,7 @@ export default function AuthScreen() {
           <button
             type="button"
             className={`auth-link-inline ${unverifiedNotice ? 'active-link' : ''}`}
-            onClick={() => navigateAuthView('resend-verification', { email })}
+            onClick={() => navigate('/resend-verification', { state: { email } })}
           >
             Resend verification email
           </button>

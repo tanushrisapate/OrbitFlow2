@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useOrbit } from '../context/useOrbit'
 
 export default function LandingPage() {
@@ -8,10 +9,10 @@ export default function LandingPage() {
     apiMode,
     authStatus,
     authUser,
-    enterApp,
     logoutUser,
     moveTask,
   } = useOrbit()
+  const navigate = useNavigate()
   const [previewTab, setPreviewTab] = useState('tasks')
   const [activeNav, setActiveNav] = useState('home')
 
@@ -81,11 +82,7 @@ export default function LandingPage() {
             <button
               type="button"
               className="landing-nav-cta"
-              onClick={() =>
-                enterApp('dashboard', {
-                  authTab: isSignedIn ? 'login' : 'login',
-                })
-              }
+              onClick={() => navigate(authStatus === 'authenticated' ? '/dashboard' : '/login')}
             >
               {authStatus === 'authenticated' && authUser
                 ? `Open App (${authUser.fullName.split(' ')[0]})`
@@ -118,14 +115,14 @@ export default function LandingPage() {
               <button
                 type="button"
                 className="btn-hero-primary"
-                onClick={() => enterApp('dashboard')}
+                onClick={() => navigate('/dashboard')}
               >
                 Open Workspace <i className="fa-solid fa-arrow-right"></i>
               </button>
               <button
                 type="button"
                 className="btn-hero-secondary"
-                onClick={() => enterApp('tasks')}
+                onClick={() => navigate('/tasks')}
               >
                 Try Kanban Board
               </button>
@@ -234,7 +231,7 @@ export default function LandingPage() {
                           <button
                             type="button"
                             className="text-link-btn"
-                            onClick={() => enterApp('workspaces')}
+                            onClick={() => navigate('/workspaces')}
                           >
                             Open &rarr;
                           </button>
@@ -263,7 +260,7 @@ export default function LandingPage() {
                     type="button"
                     className="btn-primary"
                     style={{ marginTop: 8 }}
-                    onClick={() => enterApp('analytics')}
+                    onClick={() => navigate('/analytics')}
                   >
                     Explore Full Analytics
                   </button>
@@ -278,7 +275,7 @@ export default function LandingPage() {
             <button
               type="button"
               className="feature-card"
-              onClick={() => enterApp('workspaces')}
+              onClick={() => navigate('/workspaces')}
             >
               <div className="feature-icon-box">
                 <i className="fa-solid fa-table-cells-large"></i>
@@ -292,7 +289,7 @@ export default function LandingPage() {
             <button
               type="button"
               className="feature-card"
-              onClick={() => enterApp('projects')}
+              onClick={() => navigate('/projects')}
             >
               <div className="feature-icon-box">
                 <i className="fa-regular fa-folder"></i>
@@ -306,7 +303,7 @@ export default function LandingPage() {
             <button
               type="button"
               className="feature-card"
-              onClick={() => enterApp('tasks')}
+              onClick={() => navigate('/tasks')}
             >
               <div className="feature-icon-box">
                 <i className="fa-regular fa-square-check"></i>
@@ -320,7 +317,7 @@ export default function LandingPage() {
             <button
               type="button"
               className="feature-card"
-              onClick={() => enterApp('analytics')}
+              onClick={() => navigate('/analytics')}
             >
               <div className="feature-icon-box">
                 <i className="fa-solid fa-chart-column"></i>
@@ -347,7 +344,7 @@ export default function LandingPage() {
           <button
             type="button"
             className="btn-primary"
-            onClick={() => enterApp('dashboard')}
+            onClick={() => navigate('/dashboard')}
           >
             Launch Dashboard <i className="fa-solid fa-arrow-right"></i>
           </button>

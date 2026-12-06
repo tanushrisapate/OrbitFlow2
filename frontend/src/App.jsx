@@ -1,3 +1,12 @@
+import {
+  BrowserRouter,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom'
 import AuthScreen from './components/AuthScreen'
 import {
   ForgotPasswordView,
@@ -10,6 +19,7 @@ import Sidebar from './components/Sidebar'
 import ToastContainer from './components/ToastContainer'
 import { OrbitProvider } from './context/OrbitContext'
 import { useOrbit } from './context/useOrbit'
+import { getSafeRedirectPath } from './routes/routePaths'
 import ActivityView from './views/ActivityView'
 import AnalyticsView from './views/AnalyticsView'
 import DashboardView from './views/DashboardView'
@@ -49,86 +59,162 @@ function LoadingDashboardSkeleton() {
   )
 }
 
-function OrbitFlowShell() {
-  const {
-    showLanding,
-    activeTab,
-    apiMode,
-    authStatus,
-    authView,
-    isBootstrapping,
-    apiError,
-    clearApiError,
-  } = useOrbit()
+function BackendUnavailableScreen() {
+  const { connectionError, retrySessionInit } = useOrbit()
+  const navigate = useNavigate()
 
-  const renderActiveView = () => {
-    switch (activeTab) {
-      case 'dashboard':
-        return <DashboardView />
-      case 'workspaces':
-        return <WorkspacesView />
-      case 'projects':
-        return <ProjectsView />
-      case 'tasks':
-        return <TasksView />
-      case 'analytics':
-        return <AnalyticsView />
-      case 'activity':
-        return <ActivityView />
-      case 'members':
-        return <MembersView />
-      case 'settings':
-        return <SettingsView />
-      default:
-        return <DashboardView />
-    }
+  return (
+    <div className="auth-page">
+      <div className="auth-card" role="alert" aria-live="polite">
+        <div className="auth-brand">
+          <span className="auth-brand-logo">
+            <i className="fa-solid fa-circle-nodes"></i>
+            <span>Orbit Flow</span>
+          </span>
+          <button type="button" className="text-link-btn" onClick={() => navigate('/')}>
+            &larr; Home
+          </button>
+        </div>
+
+        <h2 className="auth-screen-title">Connecting to Server</h2>
+        <div className="auth-alert">
+          {connectionError ||
+            'The server is temporarily unavailable or waking up. Your current page has been preserved.'}
+        </div>
+        <p className="auth-screen-desc">
+          Please wait a moment and retry. Your session was not signed out.
+        </p>
+
+        <div className="auth-actions-stack">
+          <button
+            type="button"
+            className="btn-primary"
+            style={{ width: '100%', justifyContent: 'center' }}
+            onClick={retrySessionInit}
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function LandingRoute() {
+  const { authStatus } = useOrbit()
+
+  if (authStatus === 'checking') {
+    return <LoadingDashboardSkeleton />
   }
 
-  let body
-  if (authView === 'verify-email') {
-    body = <VerifyEmailView />
-  } else if (authView === 'resend-verification') {
-    body = <ResendVerificationView />
-  } else if (authView === 'forgot-password') {
-    body = <ForgotPasswordView />
-  } else if (authView === 'reset-password') {
-    body = <ResetPasswordView />
-  } else if (showLanding) {
-    body = <LandingPage />
-  } else if (apiMode === 'api' && (authStatus === 'checking' || isBootstrapping)) {
-    body = <LoadingDashboardSkeleton />
-  } else if (apiMode === 'api' && authStatus !== 'authenticated') {
-    body = <AuthScreen />
-  } else {
-    body = (
-      <div className="dashboard">
-        <Sidebar />
-        <main className="main-content">
-          {apiError && (
-            <div className="api-error-banner" role="alert">
-              <div className="api-error-banner-text">
-                <i className="fa-solid fa-wifi"></i>
-                <span>{apiError}</span>
-              </div>
-              <button
-                type="button"
-                className="api-error-dismiss"
-                aria-label="Dismiss error"
-                onClick={clearApiError}
-              >
-                <i className="fa-solid fa-xmark"></i>
-              </button>
-            </div>
-          )}
-          {renderActiveView()}
-        </main>
-      </div>
-    )
+  if (authStatus === 'authenticated') {
+    return <Navigate to="/dashboard" replace />
+  }
+
+  return <LandingPage />
+}
+
+function GuestAuthRoute({ mode }) {
+  const { authStatus } = useOrbit()
+  const location = useLocation()
+
+  if (authStatus === 'checking') {
+    return <LoadingDashboardSkeleton />
+  }
+
+  if (authStatus === 'authenticated') {
+    const destination = getSafeRedirectPath(location.state?.from, '/dashboard')
+    return <Navigate to={destination} replace />
+  }
+
+  return <AuthScreen key={mode} initialMode={mode} />
+}
+
+function ProtectedRoute() {
+  const { authStatus, isBootstrapping, apiError, clearApiError } = useOrbit()
+  const location = useLocation()
+
+  if (authStatus === 'checking' || (authStatus === 'authenticated' && isBootstrapping)) {
+    return <LoadingDashboardSkeleton />
+  }
+
+  if (authStatus === 'unavailable') {
+    return <BackendUnavailableScreen />
+  }
+
+  if (authStatus !== 'authenticated') {
+    return <Navigate to="/login" replace state={{ from: location }} />
   }
 
   return (
+    <div className="dashboard">
+      <Sidebar />
+      <main className="main-content">
+        {apiError && (
+          <div className="api-error-banner" role="alert">
+            <div className="api-error-banner-text">
+              <i className="fa-solid fa-wifi"></i>
+              <span>{apiError}</span>
+            </div>
+            <button
+              type="button"
+              className="api-error-dismiss"
+              aria-label="Dismiss error"
+              onClick={clearApiError}
+            >
+              <i className="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+        )}
+        <Outlet />
+      </main>
+    </div>
+  )
+}
+
+function FallbackRoute() {
+  const { authStatus } = useOrbit()
+
+  if (authStatus === 'checking') {
+    return <LoadingDashboardSkeleton />
+  }
+
+  if (authStatus === 'unavailable') {
+    return <BackendUnavailableScreen />
+  }
+
+  if (authStatus === 'authenticated') {
+    return <Navigate to="/dashboard" replace />
+  }
+
+  return <Navigate to="/" replace />
+}
+
+function OrbitFlowRoutes() {
+  return (
     <>
-      {body}
+      <Routes>
+        <Route path="/" element={<LandingRoute />} />
+        <Route path="/login" element={<GuestAuthRoute mode="login" />} />
+        <Route path="/register" element={<GuestAuthRoute mode="register" />} />
+        <Route path="/verify-email" element={<VerifyEmailView />} />
+        <Route path="/resend-verification" element={<ResendVerificationView />} />
+        <Route path="/forgot-password" element={<ForgotPasswordView />} />
+        <Route path="/reset-password" element={<ResetPasswordView />} />
+
+        <Route element={<ProtectedRoute />}>
+          <Route path="/dashboard" element={<DashboardView />} />
+          <Route path="/workspaces" element={<WorkspacesView />} />
+          <Route path="/projects" element={<ProjectsView />} />
+          <Route path="/tasks" element={<TasksView />} />
+          <Route path="/analytics" element={<AnalyticsView />} />
+          <Route path="/activity" element={<ActivityView />} />
+          <Route path="/members" element={<MembersView />} />
+          <Route path="/settings" element={<SettingsView />} />
+        </Route>
+
+        <Route path="*" element={<FallbackRoute />} />
+      </Routes>
       <ToastContainer />
     </>
   )
@@ -136,8 +222,10 @@ function OrbitFlowShell() {
 
 export default function App() {
   return (
-    <OrbitProvider>
-      <OrbitFlowShell />
-    </OrbitProvider>
+    <BrowserRouter>
+      <OrbitProvider>
+        <OrbitFlowRoutes />
+      </OrbitProvider>
+    </BrowserRouter>
   )
 }

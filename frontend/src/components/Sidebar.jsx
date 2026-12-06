@@ -1,17 +1,26 @@
+import { useLocation, useNavigate } from 'react-router-dom'
 import { useOrbit } from '../context/useOrbit'
 
 const NAV_ITEMS = [
-  { id: 'dashboard', label: 'Dashboard', icon: 'fa-solid fa-house' },
-  { id: 'workspaces', label: 'Workspaces', icon: 'fa-solid fa-table-cells-large' },
-  { id: 'projects', label: 'Projects', icon: 'fa-regular fa-folder' },
-  { id: 'tasks', label: 'Tasks', icon: 'fa-regular fa-square-check' },
-  { id: 'analytics', label: 'Analytics', icon: 'fa-solid fa-chart-column' },
-  { id: 'activity', label: 'Activity', icon: 'fa-solid fa-clock-rotate-left' },
-  { id: 'members', label: 'Members', icon: 'fa-solid fa-users' },
+  { id: 'dashboard', path: '/dashboard', label: 'Dashboard', icon: 'fa-solid fa-house' },
+  {
+    id: 'workspaces',
+    path: '/workspaces',
+    label: 'Workspaces',
+    icon: 'fa-solid fa-table-cells-large',
+  },
+  { id: 'projects', path: '/projects', label: 'Projects', icon: 'fa-regular fa-folder' },
+  { id: 'tasks', path: '/tasks', label: 'Tasks', icon: 'fa-regular fa-square-check' },
+  { id: 'analytics', path: '/analytics', label: 'Analytics', icon: 'fa-solid fa-chart-column' },
+  { id: 'activity', path: '/activity', label: 'Activity', icon: 'fa-solid fa-clock-rotate-left' },
+  { id: 'members', path: '/members', label: 'Members', icon: 'fa-solid fa-users' },
 ]
 
 export default function Sidebar() {
-  const { activeTab, setActiveTab, setShowLanding, state, stats } = useOrbit()
+  const { state, stats } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const cleanPath = location.pathname.replace(/\/+$/, '') || '/'
 
   const getBadge = (id) => {
     if (id === 'workspaces') return state.workspaces.length
@@ -25,8 +34,8 @@ export default function Sidebar() {
       <button
         type="button"
         className="logo"
-        onClick={() => setShowLanding(true)}
-        title="Back to Orbit Flow Home"
+        onClick={() => navigate('/dashboard')}
+        title="Go to Orbit Flow Dashboard"
       >
         <i className="fa-solid fa-circle-nodes"></i>
         <span>Orbit Flow</span>
@@ -36,17 +45,16 @@ export default function Sidebar() {
         <ul>
           {NAV_ITEMS.map((item) => {
             const badge = getBadge(item.id)
+            const isActive = cleanPath === item.path
             return (
-              <li
-                key={item.id}
-                className={`item-list ${activeTab === item.id ? 'active' : ''}`}
-              >
+              <li key={item.id} className={`item-list ${isActive ? 'active' : ''}`}>
                 <button
                   type="button"
                   className="nav-item-btn"
                   aria-label={item.label}
+                  aria-current={isActive ? 'page' : undefined}
                   title={item.label}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigate(item.path)}
                 >
                   <i className={item.icon}></i>
                   <span>{item.label}</span>
@@ -61,10 +69,11 @@ export default function Sidebar() {
       <div className="sidebar-bottom">
         <button
           type="button"
-          className={`settings-btn ${activeTab === 'settings' ? 'active' : ''}`}
+          className={`settings-btn ${cleanPath === '/settings' ? 'active' : ''}`}
           aria-label="Settings"
+          aria-current={cleanPath === '/settings' ? 'page' : undefined}
           title="Settings"
-          onClick={() => setActiveTab('settings')}
+          onClick={() => navigate('/settings')}
         >
           <i className="fa-solid fa-gear"></i>
           <span>Settings</span>

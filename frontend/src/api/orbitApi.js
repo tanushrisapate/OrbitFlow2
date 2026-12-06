@@ -3,11 +3,12 @@ export const API_BASE_URL = (
 ).replace(/\/$/, '')
 
 export class ApiError extends Error {
-  constructor(message, status, errors = []) {
+  constructor(message, status, errors = [], { isTimeout = false } = {}) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.errors = Array.isArray(errors) ? errors : []
+    this.isTimeout = isTimeout
   }
 
   get isAuthError() {
@@ -16,6 +17,10 @@ export class ApiError extends Error {
 
   get isForbidden() {
     return this.status === 403
+  }
+
+  get isTransient() {
+    return this.status === 0 || this.status >= 500
   }
 }
 
@@ -79,15 +84,47 @@ async function rawFetch(path, options = {}) {
     headers.Authorization = `Bearer ${inMemoryAccessToken}`
   }
 
+  const timeoutMs = options.timeoutMs
+  let fetchSignal = options.signal
+  let timeoutController = null
+  let timerId = null
+  let timedOut = false
+  let handleCallerAbort = null
+
+  if (timeoutMs && timeoutMs > 0) {
+    timeoutController = new AbortController()
+    if (options.signal) {
+      if (options.signal.aborted) {
+        timeoutController.abort()
+      } else {
+        handleCallerAbort = () => timeoutController.abort()
+        options.signal.addEventListener('abort', handleCallerAbort, { once: true })
+      }
+    }
+    timerId = setTimeout(() => {
+      timedOut = true
+      timeoutController.abort()
+    }, timeoutMs)
+    fetchSignal = timeoutController.signal
+  }
+
   try {
     return await fetch(`${API_BASE_URL}${path}`, {
       method: options.method || 'GET',
       headers,
       body,
-      signal: options.signal,
+      signal: fetchSignal,
       credentials: 'include',
     })
   } catch (err) {
+    if (timedOut) {
+      throw new ApiError(
+        'Request timed out while waiting for the server. Please try again.',
+        0,
+        [],
+        { isTimeout: true },
+      )
+    }
     if (err?.name === 'AbortError') {
       throw err
     }
@@ -95,10 +132,17 @@ async function rawFetch(path, options = {}) {
       'Network error: Unable to reach the server. Please check your connection and try again.',
       0,
     )
+  } finally {
+    if (timerId !== null) {
+      clearTimeout(timerId)
+    }
+    if (options.signal && handleCallerAbort) {
+      options.signal.removeEventListener('abort', handleCallerAbort)
+    }
   }
 }
 
-async function refreshAccessSession() {
+async function refreshAccessSession(options = {}) {
   if (activeRefreshPromise) {
     return activeRefreshPromise
   }
@@ -107,9 +151,12 @@ async function refreshAccessSession() {
     const res = await rawFetch('/auth/refresh', {
       method: 'POST',
       skipAuth: true,
+      timeoutMs: options.timeoutMs,
     })
     if (!res.ok) {
-      setAccessToken(null)
+      if (res.status === 401 || res.status === 403) {
+        setAccessToken(null)
+      }
       throw await parseErrorResponse(res)
     }
     const authData = await res.json()
@@ -131,12 +178,14 @@ async function request(path, options = {}) {
 
   if (res.status === 401 && retryOn401 && !fetchOptions.skipAuth) {
     try {
-      await refreshAccessSession()
+      await refreshAccessSession({ timeoutMs: fetchOptions.timeoutMs })
       res = await rawFetch(path, fetchOptions)
     } catch (refreshErr) {
-      setAccessToken(null)
-      if (onAuthExpiredCallback) {
-        onAuthExpiredCallback(refreshErr)
+      if (refreshErr?.status === 401 || refreshErr?.status === 403) {
+        setAccessToken(null)
+        if (onAuthExpiredCallback) {
+          onAuthExpiredCallback(refreshErr)
+        }
       }
       throw refreshErr
     }
@@ -158,8 +207,8 @@ async function request(path, options = {}) {
 }
 
 export const orbitApi = {
-  health: (signal) =>
-    request('/health', { signal, skipAuth: true, retryOn401: false }),
+  health: (signal, options = {}) =>
+    request('/health', { ...options, signal, skipAuth: true, retryOn401: false }),
 
   // --- Auth ---
   register: (payload) =>
@@ -213,7 +262,7 @@ export const orbitApi = {
     return data
   },
 
-  refresh: () => refreshAccessSession(),
+  refresh: (options = {}) => refreshAccessSession(options),
 
   logout: async () => {
     try {

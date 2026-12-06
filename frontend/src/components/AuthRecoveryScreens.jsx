@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useOrbit } from '../context/useOrbit'
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -23,22 +24,32 @@ function AuthFrame({ onBackHome, children }) {
 }
 
 export function VerifyEmailView() {
-  const {
-    authViewToken,
-    authViewEmail,
-    verifyEmailToken,
-    navigateAuthView,
-    setShowLanding,
-  } = useOrbit()
+  const { authViewEmail, verifyEmailToken } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
 
-  const [manualToken, setManualToken] = useState(authViewToken || '')
-  const [status, setStatus] = useState(authViewToken ? 'verifying' : 'idle')
+  const [initialToken] = useState(
+    () => searchParams.get('token') || location.state?.token || '',
+  )
+  const [initialEmail] = useState(
+    () => searchParams.get('email') || location.state?.email || authViewEmail || '',
+  )
+
+  const [manualToken, setManualToken] = useState(initialToken)
+  const [status, setStatus] = useState(initialToken ? 'verifying' : 'idle')
   const [message, setMessage] = useState('')
   const [errorDetail, setErrorDetail] = useState('')
   const autoSubmittedRef = useRef('')
 
   useEffect(() => {
-    const token = (authViewToken || '').trim()
+    if (searchParams.has('token') || searchParams.has('email')) {
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
+
+  useEffect(() => {
+    const token = initialToken.trim()
     if (!token || autoSubmittedRef.current === token) return
     autoSubmittedRef.current = token
     verifyEmailToken(token)
@@ -52,7 +63,7 @@ export function VerifyEmailView() {
         setStatus(msg.toLowerCase().includes('expired') ? 'expired' : 'error')
         setErrorDetail(msg)
       })
-  }, [authViewToken, verifyEmailToken])
+  }, [initialToken, verifyEmailToken])
 
   const handleManualVerify = async (e) => {
     e.preventDefault()
@@ -76,7 +87,7 @@ export function VerifyEmailView() {
   }
 
   return (
-    <AuthFrame onBackHome={() => setShowLanding(true)}>
+    <AuthFrame onBackHome={() => navigate('/')}>
       <h2 className="auth-screen-title">Verify Email Address</h2>
 
       {status === 'verifying' && (
@@ -96,7 +107,7 @@ export function VerifyEmailView() {
             type="button"
             className="btn-primary"
             style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
-            onClick={() => navigateAuthView('auth', { authTab: 'login', email: authViewEmail })}
+            onClick={() => navigate('/login', { state: { email: initialEmail } })}
           >
             Continue to Sign In
           </button>
@@ -114,7 +125,7 @@ export function VerifyEmailView() {
               className="btn-primary"
               style={{ width: '100%', justifyContent: 'center' }}
               onClick={() =>
-                navigateAuthView('resend-verification', { email: authViewEmail })
+                navigate('/resend-verification', { state: { email: initialEmail } })
               }
             >
               Resend Verification Email
@@ -123,7 +134,7 @@ export function VerifyEmailView() {
               type="button"
               className="btn-secondary"
               style={{ width: '100%', justifyContent: 'center' }}
-              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+              onClick={() => navigate('/login')}
             >
               Back to Sign In
             </button>
@@ -160,7 +171,7 @@ export function VerifyEmailView() {
               type="button"
               className="auth-link-inline"
               onClick={() =>
-                navigateAuthView('resend-verification', { email: authViewEmail })
+                navigate('/resend-verification', { state: { email: initialEmail } })
               }
             >
               Resend verification email
@@ -168,7 +179,7 @@ export function VerifyEmailView() {
             <button
               type="button"
               className="auth-link-inline"
-              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+              onClick={() => navigate('/login')}
             >
               Back to Sign In
             </button>
@@ -180,8 +191,13 @@ export function VerifyEmailView() {
 }
 
 export function ResendVerificationView() {
-  const { authViewEmail, resendVerificationEmail, navigateAuthView, setShowLanding } = useOrbit()
-  const [email, setEmail] = useState(authViewEmail || '')
+  const { authViewEmail, resendVerificationEmail } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams] = useSearchParams()
+  const [email, setEmail] = useState(
+    () => searchParams.get('email') || location.state?.email || authViewEmail || '',
+  )
   const [fieldError, setFieldError] = useState('')
   const [serverError, setServerError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
@@ -211,7 +227,7 @@ export function ResendVerificationView() {
   }
 
   return (
-    <AuthFrame onBackHome={() => setShowLanding(true)}>
+    <AuthFrame onBackHome={() => navigate('/')}>
       <h2 className="auth-screen-title">Resend Verification Email</h2>
       <p className="auth-screen-desc">
         Enter your email address and we will send a fresh verification link if your account is not
@@ -261,14 +277,14 @@ export function ResendVerificationView() {
         <button
           type="button"
           className="auth-link-inline"
-          onClick={() => navigateAuthView('verify-email', { email })}
+          onClick={() => navigate('/verify-email', { state: { email } })}
         >
           Have a verification token?
         </button>
         <button
           type="button"
           className="auth-link-inline"
-          onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+          onClick={() => navigate('/login', { state: { email } })}
         >
           Back to Sign In
         </button>
@@ -278,8 +294,13 @@ export function ResendVerificationView() {
 }
 
 export function ForgotPasswordView() {
-  const { authViewEmail, requestPasswordReset, navigateAuthView, setShowLanding } = useOrbit()
-  const [email, setEmail] = useState(authViewEmail || '')
+  const { authViewEmail, requestPasswordReset } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams] = useSearchParams()
+  const [email, setEmail] = useState(
+    () => searchParams.get('email') || location.state?.email || authViewEmail || '',
+  )
   const [fieldError, setFieldError] = useState('')
   const [serverError, setServerError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
@@ -308,7 +329,7 @@ export function ForgotPasswordView() {
   }
 
   return (
-    <AuthFrame onBackHome={() => setShowLanding(true)}>
+    <AuthFrame onBackHome={() => navigate('/')}>
       <h2 className="auth-screen-title">Forgot Password</h2>
       <p className="auth-screen-desc">
         Enter the email address associated with your account and we will send instructions to reset
@@ -358,7 +379,7 @@ export function ForgotPasswordView() {
         <button
           type="button"
           className="auth-link-inline"
-          onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+          onClick={() => navigate('/login', { state: { email } })}
         >
           &larr; Back to Sign In
         </button>
@@ -368,14 +389,26 @@ export function ForgotPasswordView() {
 }
 
 export function ResetPasswordView() {
-  const { authViewToken, confirmPasswordReset, navigateAuthView, setShowLanding } = useOrbit()
-  const [token, setToken] = useState(authViewToken || '')
+  const { confirmPasswordReset } = useOrbit()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [initialToken] = useState(
+    () => searchParams.get('token') || location.state?.token || '',
+  )
+  const [token, setToken] = useState(initialToken)
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [fieldErrors, setFieldErrors] = useState({})
   const [serverError, setServerError] = useState('')
   const [successMsg, setSuccessMsg] = useState('')
   const [submitting, setSubmitting] = useState(false)
+
+  useEffect(() => {
+    if (searchParams.has('token') || searchParams.has('email')) {
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -413,7 +446,7 @@ export function ResetPasswordView() {
   }
 
   return (
-    <AuthFrame onBackHome={() => setShowLanding(true)}>
+    <AuthFrame onBackHome={() => navigate('/')}>
       <h2 className="auth-screen-title">Reset Password</h2>
       <p className="auth-screen-desc">Choose a strong new password for your Orbit Flow account.</p>
 
@@ -433,7 +466,7 @@ export function ResetPasswordView() {
             type="button"
             className="btn-primary"
             style={{ width: '100%', justifyContent: 'center', marginTop: 8 }}
-            onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+            onClick={() => navigate('/login')}
           >
             Sign In with New Password
           </button>
@@ -441,7 +474,7 @@ export function ResetPasswordView() {
       ) : (
         <>
           <form onSubmit={handleSubmit} noValidate>
-            {!authViewToken && (
+            {!initialToken && (
               <div className="form-group">
                 <label htmlFor="reset-token">Reset Token</label>
                 <input
@@ -511,14 +544,14 @@ export function ResetPasswordView() {
             <button
               type="button"
               className="auth-link-inline"
-              onClick={() => navigateAuthView('forgot-password')}
+              onClick={() => navigate('/forgot-password')}
             >
               Request a new reset link
             </button>
             <button
               type="button"
               className="auth-link-inline"
-              onClick={() => navigateAuthView('auth', { authTab: 'login' })}
+              onClick={() => navigate('/login')}
             >
               Back to Sign In
             </button>

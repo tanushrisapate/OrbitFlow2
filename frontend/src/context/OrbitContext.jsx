@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { orbitApi, setAccessToken, setAuthCallbacks } from '../api/orbitApi'
 import { OrbitContext } from './OrbitContextInstance'
+import { AUTH_VIEW_TO_PATH, PATH_TO_TAB, TAB_TO_PATH } from '../routes/routePaths'
 import {
   AVATAR_PALETTES,
-  STORAGE_KEY,
   TASK_STATUSES,
   createInitialData,
   getInitials,
@@ -32,59 +33,87 @@ function createEmptyApiState() {
   }
 }
 
-function loadOfflineState() {
+const INIT_TIMEOUT_MS = 8000
+
+function isSessionInvalidError(err) {
+  return err?.status === 401 || err?.status === 403
+}
+
+async function executeSessionInit({
+  signal,
+  alreadyAuthenticated,
+  apiConnectedRef,
+  setApiMode,
+  setIsBootstrapping,
+  setApiError,
+  setConnectionError,
+  setAuthUser,
+  setState,
+  setAuthStatus,
+}) {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) {
-      return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
+    await orbitApi.health(signal, { timeoutMs: INIT_TIMEOUT_MS })
+  } catch (err) {
+    if (err?.name === 'AbortError' && !err?.isTimeout) return
+    apiConnectedRef.current = false
+    if (alreadyAuthenticated) {
+      setApiError(
+        err?.message ||
+          'Unable to reach the server. Please check your connection and try again.',
+      )
+      return
     }
-    const parsed = JSON.parse(raw)
-    if (!parsed || !Array.isArray(parsed.tasks) || !Array.isArray(parsed.projects)) {
-      return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
+    setAccessToken(null)
+    setAuthUser(null)
+    setState(createEmptyApiState())
+    setConnectionError(
+      err?.message ||
+        'Unable to reach the server. Please check your connection and try again.',
+    )
+    setAuthStatus('unavailable')
+    return
+  }
+
+  apiConnectedRef.current = true
+  setApiMode('api')
+  setIsBootstrapping(true)
+  try {
+    const authData = await orbitApi.refresh({ timeoutMs: INIT_TIMEOUT_MS })
+    const serverState = await orbitApi.fetchBootstrapState(signal)
+    if (signal?.aborted) return
+    setApiError('')
+    setConnectionError('')
+    setAuthUser(authData.user)
+    setState(serverState)
+    setAuthStatus('authenticated')
+  } catch (err) {
+    if (err?.name === 'AbortError' && !err?.isTimeout) return
+    if (isSessionInvalidError(err)) {
+      setAccessToken(null)
+      setAuthUser(null)
+      setState(createEmptyApiState())
+      setConnectionError('')
+      setAuthStatus('unauthenticated')
+      return
     }
-    return {
-      ...createInitialData(),
-      ...parsed,
-      workspaceMembersByWsId: parsed.workspaceMembersByWsId || {},
-      projectMembersByProjectId: parsed.projectMembersByProjectId || {},
+    if (alreadyAuthenticated) {
+      setApiError(
+        err?.message ||
+          'Temporary server error while verifying your session. Please try again.',
+      )
+      return
     }
-  } catch {
-    return { ...createInitialData(), workspaceMembersByWsId: {}, projectMembersByProjectId: {} }
-  }
-}
-
-const AUTH_ROUTE_PATHS = {
-  '/verify-email': 'verify-email',
-  '/resend-verification': 'resend-verification',
-  '/forgot-password': 'forgot-password',
-  '/reset-password': 'reset-password',
-}
-
-const AUTH_VIEW_TO_PATH = {
-  auth: '/',
-  'verify-email': '/verify-email',
-  'resend-verification': '/resend-verification',
-  'forgot-password': '/forgot-password',
-  'reset-password': '/reset-password',
-}
-
-function readInitialAuthLocation() {
-  if (typeof window === 'undefined') {
-    return { view: 'auth', token: '', email: '', isRecoveryRoute: false }
-  }
-  const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/'
-  const matched = AUTH_ROUTE_PATHS[cleanPath] || null
-  const params = new URLSearchParams(window.location.search)
-  const token = params.get('token') || ''
-  const email = params.get('email') || ''
-  if (matched && window.location.search) {
-    window.history.replaceState({}, '', cleanPath)
-  }
-  return {
-    view: matched || 'auth',
-    token,
-    email,
-    isRecoveryRoute: Boolean(matched),
+    setAuthUser(null)
+    setState(createEmptyApiState())
+    setConnectionError(
+      err?.message ||
+        'The server is temporarily unavailable. Please try again in a moment.',
+    )
+    setAuthStatus('unavailable')
+  } finally {
+    if (!signal?.aborted) {
+      setIsBootstrapping(false)
+    }
   }
 }
 
@@ -93,24 +122,73 @@ function makeId(prefix) {
 }
 
 export function OrbitProvider({ children }) {
-  const [initialLocation] = useState(readInitialAuthLocation)
+  const navigate = useNavigate()
+  const location = useLocation()
+  const cleanPath = location.pathname.replace(/\/+$/, '') || '/'
+  const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
+
   const [state, setState] = useState(createEmptyApiState)
-  const [apiMode, setApiMode] = useState('api') // 'api' | 'offline'
-  const [authStatus, setAuthStatus] = useState('checking') // 'checking' | 'authenticated' | 'unauthenticated' | 'offline'
+  const [apiMode, setApiMode] = useState('api')
+  const [authStatus, setAuthStatus] = useState('checking') // 'checking' | 'authenticated' | 'unauthenticated' | 'unavailable'
   const [authUser, setAuthUser] = useState(null)
   const [authPromptTab, setAuthPromptTab] = useState('login')
-  const [authView, setAuthView] = useState(initialLocation.view)
-  const [authViewToken, setAuthViewToken] = useState(initialLocation.token)
-  const [authViewEmail, setAuthViewEmail] = useState(initialLocation.email)
+  const [authViewEmail, setAuthViewEmail] = useState('')
   const [isBootstrapping, setIsBootstrapping] = useState(false)
   const [apiError, setApiError] = useState('')
+  const [connectionError, setConnectionError] = useState('')
   const [sessionExpiredMessage, setSessionExpiredMessage] = useState('')
   const apiConnectedRef = useRef(false)
-  const [activeTab, setActiveTab] = useState('dashboard')
-  const [showLanding, setShowLanding] = useState(!initialLocation.isRecoveryRoute)
-  const [selectedWorkspaceFilter, setSelectedWorkspaceFilter] = useState('all')
-  const [selectedProjectFilter, setSelectedProjectFilter] = useState('all')
+  const authStatusRef = useRef(authStatus)
+  const retryControllerRef = useRef(null)
+  const [workspaceFilterState, setWorkspaceFilterState] = useState('all')
+  const [projectFilterState, setProjectFilterState] = useState('all')
   const [toasts, setToasts] = useState([])
+
+  useEffect(() => {
+    authStatusRef.current = authStatus
+  }, [authStatus])
+
+  const activeTab = PATH_TO_TAB[cleanPath] || 'dashboard'
+  const selectedWorkspaceFilter =
+    cleanPath === '/projects' ? searchParams.get('workspaceId') || 'all' : workspaceFilterState
+  const selectedProjectFilter =
+    cleanPath === '/tasks' ? searchParams.get('projectId') || 'all' : projectFilterState
+
+  const setSelectedWorkspaceFilter = useCallback(
+    (workspaceId) => {
+      const nextVal = workspaceId || 'all'
+      setWorkspaceFilterState(nextVal)
+      if (cleanPath === '/projects') {
+        const nextParams = new URLSearchParams(location.search)
+        if (nextVal === 'all') {
+          nextParams.delete('workspaceId')
+        } else {
+          nextParams.set('workspaceId', nextVal)
+        }
+        const qs = nextParams.toString()
+        navigate(`/projects${qs ? `?${qs}` : ''}`)
+      }
+    },
+    [cleanPath, location.search, navigate],
+  )
+
+  const setSelectedProjectFilter = useCallback(
+    (projectId) => {
+      const nextVal = projectId || 'all'
+      setProjectFilterState(nextVal)
+      if (cleanPath === '/tasks') {
+        const nextParams = new URLSearchParams(location.search)
+        if (nextVal === 'all') {
+          nextParams.delete('projectId')
+        } else {
+          nextParams.set('projectId', nextVal)
+        }
+        const qs = nextParams.toString()
+        navigate(`/tasks${qs ? `?${qs}` : ''}`)
+      }
+    },
+    [cleanPath, location.search, navigate],
+  )
 
   const clearApiError = useCallback(() => setApiError(''), [])
   const clearSessionExpiredMessage = useCallback(() => setSessionExpiredMessage(''), [])
@@ -149,10 +227,10 @@ export function OrbitProvider({ children }) {
     setAuthStatus('unauthenticated')
     setIsBootstrapping(false)
     setApiError('')
+    setConnectionError('')
     setState(createEmptyApiState())
-    setActiveTab('dashboard')
-    setSelectedWorkspaceFilter('all')
-    setSelectedProjectFilter('all')
+    setWorkspaceFilterState('all')
+    setProjectFilterState('all')
   }, [])
 
   const hydrateAuthenticatedSession = useCallback(async (user) => {
@@ -162,6 +240,7 @@ export function OrbitProvider({ children }) {
       apiConnectedRef.current = true
       setApiMode('api')
       setApiError('')
+      setConnectionError('')
       setSessionExpiredMessage('')
       setAuthUser(user)
       setState(serverState)
@@ -183,66 +262,53 @@ export function OrbitProvider({ children }) {
       onAuthExpired: () => {
         setSessionExpiredMessage('Your session has expired. Please sign in again.')
         resetClientSessionState()
-        setShowLanding(false)
         pushToast('Session expired. Please sign in again.', 'error')
       },
     })
     return () => setAuthCallbacks({})
   }, [pushToast, resetClientSessionState])
 
+  const runSessionInit = useCallback(
+    (signal) =>
+      executeSessionInit({
+        signal,
+        alreadyAuthenticated: authStatusRef.current === 'authenticated',
+        apiConnectedRef,
+        setApiMode,
+        setIsBootstrapping,
+        setApiError,
+        setConnectionError,
+        setAuthUser,
+        setState,
+        setAuthStatus,
+      }),
+    [],
+  )
+
+  const retrySessionInit = useCallback(() => {
+    if (retryControllerRef.current) {
+      retryControllerRef.current.abort()
+    }
+    if (authStatusRef.current !== 'authenticated') {
+      setAuthStatus('checking')
+      setConnectionError('')
+    }
+    const controller = new AbortController()
+    retryControllerRef.current = controller
+    runSessionInit(controller.signal)
+  }, [runSessionInit])
+
   useEffect(() => {
     const controller = new AbortController()
-
-    async function initApp() {
-      try {
-        await orbitApi.health(controller.signal)
-      } catch (err) {
-        if (err?.name === 'AbortError') return
-        apiConnectedRef.current = false
-        setApiMode('offline')
-        setAuthStatus('offline')
-        setAuthUser(null)
-        setState(loadOfflineState())
-        return
-      }
-
-      apiConnectedRef.current = true
-      setApiMode('api')
-      setIsBootstrapping(true)
-      try {
-        const authData = await orbitApi.refresh()
-        const serverState = await orbitApi.fetchBootstrapState(controller.signal)
-        setApiError('')
-        setAuthUser(authData.user)
-        setState(serverState)
-        setAuthStatus('authenticated')
-      } catch (err) {
-        if (err?.name === 'AbortError') return
-        setAccessToken(null)
-        setAuthUser(null)
-        setState(createEmptyApiState())
-        setAuthStatus('unauthenticated')
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsBootstrapping(false)
-        }
-      }
-    }
-
-    initApp()
+    const retryRef = retryControllerRef
+    runSessionInit(controller.signal)
     return () => {
       controller.abort()
+      if (retryRef.current) {
+        retryRef.current.abort()
+      }
     }
-  }, [])
-
-  useEffect(() => {
-    if (apiMode !== 'offline') return
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
-    } catch {
-      // ignore storage quota errors
-    }
-  }, [apiMode, state])
+  }, [runSessionInit])
 
   const syncActivities = useCallback(async () => {
     if (!apiConnectedRef.current) return
@@ -298,52 +364,32 @@ export function OrbitProvider({ children }) {
     }
   }, [])
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined
-    const handlePopState = () => {
-      const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/'
-      const matched = AUTH_ROUTE_PATHS[cleanPath] || null
-      if (matched) {
-        setAuthView(matched)
-        setShowLanding(false)
-      } else {
-        setAuthView('auth')
+  const navigateAuthView = useCallback(
+    (view, options = {}) => {
+      const nextView = view || 'login'
+      const targetPath = AUTH_VIEW_TO_PATH[nextView] || '/login'
+      if (options.email !== undefined) {
+        setAuthViewEmail(options.email || '')
       }
-    }
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
-
-  const navigateAuthView = useCallback((view, options = {}) => {
-    const nextView = view || 'auth'
-    setAuthView(nextView)
-    setAuthViewToken(options.token || '')
-    if (options.email !== undefined) {
-      setAuthViewEmail(options.email || '')
-    }
-    if (options.authTab) {
-      setAuthPromptTab(options.authTab)
-    }
-    setShowLanding(false)
-    if (typeof window !== 'undefined') {
-      const targetPath = AUTH_VIEW_TO_PATH[nextView] || '/'
-      if (window.location.pathname !== targetPath || window.location.search) {
-        window.history.pushState({}, '', targetPath)
+      if (options.authTab) {
+        setAuthPromptTab(options.authTab)
       }
-    }
-  }, [])
+      navigate(targetPath, {
+        state: {
+          ...(options.state || {}),
+          email: options.email !== undefined ? options.email : authViewEmail,
+          token: options.token || '',
+        },
+      })
+    },
+    [authViewEmail, navigate],
+  )
 
   // --- Auth actions ---
   const loginUser = useCallback(
     async ({ email, password }) => {
       const authData = await orbitApi.login({ email, password })
       await hydrateAuthenticatedSession(authData.user)
-      setAuthView('auth')
-      setAuthViewToken('')
-      setShowLanding(false)
-      if (typeof window !== 'undefined' && window.location.pathname !== '/') {
-        window.history.replaceState({}, '', '/')
-      }
       pushToast(`Welcome back, ${authData.user.fullName}`)
       return authData.user
     },
@@ -403,14 +449,11 @@ export function OrbitProvider({ children }) {
     } catch {
       // clear local auth state regardless
     } finally {
-      if (apiConnectedRef.current) {
-        resetClientSessionState()
-      } else {
-        setShowLanding(true)
-      }
+      resetClientSessionState()
+      navigate('/login', { replace: true })
       pushToast('Signed out', 'info')
     }
-  }, [pushToast, resetClientSessionState])
+  }, [navigate, pushToast, resetClientSessionState])
 
   const currentUserMember = useMemo(() => {
     if (authUser) {
@@ -551,25 +594,42 @@ export function OrbitProvider({ children }) {
   ]
 
   // --- Navigation helpers ---
-  const enterApp = useCallback((tab = 'dashboard', options = {}) => {
-    if (options.authTab) {
-      setAuthPromptTab(options.authTab)
-    }
-    setActiveTab(tab)
-    setShowLanding(false)
-  }, [])
+  const setActiveTab = useCallback(
+    (tab = 'dashboard') => {
+      navigate(TAB_TO_PATH[tab] || '/dashboard')
+    },
+    [navigate],
+  )
 
-  const openWorkspaceProjects = useCallback((workspaceId) => {
-    setSelectedWorkspaceFilter(workspaceId)
-    setActiveTab('projects')
-    setShowLanding(false)
-  }, [])
+  const enterApp = useCallback(
+    (tab = 'dashboard', options = {}) => {
+      if (options.authTab) {
+        setAuthPromptTab(options.authTab)
+      }
+      navigate(TAB_TO_PATH[tab] || '/dashboard')
+    },
+    [navigate],
+  )
 
-  const openProjectTasks = useCallback((projectId) => {
-    setSelectedProjectFilter(projectId)
-    setActiveTab('tasks')
-    setShowLanding(false)
-  }, [])
+  const openWorkspaceProjects = useCallback(
+    (workspaceId) => {
+      const nextVal = workspaceId || 'all'
+      setWorkspaceFilterState(nextVal)
+      const qs = nextVal === 'all' ? '' : `?workspaceId=${encodeURIComponent(nextVal)}`
+      navigate(`/projects${qs}`)
+    },
+    [navigate],
+  )
+
+  const openProjectTasks = useCallback(
+    (projectId) => {
+      const nextVal = projectId || 'all'
+      setProjectFilterState(nextVal)
+      const qs = nextVal === 'all' ? '' : `?projectId=${encodeURIComponent(nextVal)}`
+      navigate(`/tasks${qs}`)
+    },
+    [navigate],
+  )
 
   // --- Workspace actions ---
   const addWorkspace = useCallback(
@@ -761,6 +821,8 @@ export function OrbitProvider({ children }) {
       pushToast,
       selectedProjectFilter,
       selectedWorkspaceFilter,
+      setSelectedProjectFilter,
+      setSelectedWorkspaceFilter,
       state.projects,
       syncActivities,
     ],
@@ -1125,7 +1187,14 @@ export function OrbitProvider({ children }) {
       pushToast('Project deleted', 'info')
       return true
     },
-    [currentUserMember.id, handleMutationError, pushToast, selectedProjectFilter, syncActivities],
+    [
+      currentUserMember.id,
+      handleMutationError,
+      pushToast,
+      selectedProjectFilter,
+      setSelectedProjectFilter,
+      syncActivities,
+    ],
   )
 
   // --- Task actions ---
@@ -1741,7 +1810,7 @@ export function OrbitProvider({ children }) {
     setSelectedWorkspaceFilter('all')
     setSelectedProjectFilter('all')
     pushToast('Demo data restored to defaults')
-  }, [pushToast])
+  }, [pushToast, setSelectedProjectFilter, setSelectedWorkspaceFilter])
 
   // --- Computed statistics ---
   const stats = useMemo(() => {
@@ -1764,9 +1833,8 @@ export function OrbitProvider({ children }) {
     authUser,
     authPromptTab,
     setAuthPromptTab,
-    authView,
-    authViewToken,
     authViewEmail,
+    setAuthViewEmail,
     navigateAuthView,
     verifyEmailToken,
     resendVerificationEmail,
@@ -1775,6 +1843,8 @@ export function OrbitProvider({ children }) {
     isBootstrapping,
     apiError,
     clearApiError,
+    connectionError,
+    retrySessionInit,
     sessionExpiredMessage,
     clearSessionExpiredMessage,
     loginUser,
@@ -1804,8 +1874,6 @@ export function OrbitProvider({ children }) {
     removeProjectMember,
     activeTab,
     setActiveTab,
-    showLanding,
-    setShowLanding,
     enterApp,
     selectedWorkspaceFilter,
     setSelectedWorkspaceFilter,

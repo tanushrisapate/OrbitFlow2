@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useOrbit } from '../context/useOrbit'
 
 export default function TopBar({ title, subtitle, rightSlot = null }) {
@@ -8,12 +9,13 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
     authUser,
     currentUserMember,
     setActiveTab,
-    setShowLanding,
+    openProjectTasks,
     logoutUser,
     setSelectedProjectFilter,
     markAllNotificationsRead,
     markNotificationRead,
   } = useOrbit()
+  const navigate = useNavigate()
 
   const [openMenu, setOpenMenu] = useState(null)
   const actionsRef = useRef(null)
@@ -32,13 +34,17 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
 
   const handleNotificationClick = (noti) => {
     markNotificationRead(noti.id)
-    if (noti.projectId) {
-      const projectExists =
-        noti.projectId === 'all' || state.projects.some((p) => p.id === noti.projectId)
-      setSelectedProjectFilter(projectExists ? noti.projectId : 'all')
-    }
-    if (noti.targetTab) {
-      setActiveTab(noti.targetTab)
+    const projectExists =
+      noti.projectId === 'all' || state.projects.some((p) => p.id === noti.projectId)
+    if (noti.targetTab === 'tasks' && noti.projectId && projectExists && noti.projectId !== 'all') {
+      openProjectTasks(noti.projectId)
+    } else {
+      if (noti.projectId) {
+        setSelectedProjectFilter(projectExists ? noti.projectId : 'all')
+      }
+      if (noti.targetTab) {
+        setActiveTab(noti.targetTab)
+      }
     }
     setOpenMenu(null)
   }
@@ -122,23 +128,12 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
               type="button"
               className="popover-item"
               onClick={() => {
-                setActiveTab('settings')
+                navigate('/settings')
                 setOpenMenu(null)
               }}
             >
               <i className="fa-solid fa-gear"></i>
               <span>Settings & Profile</span>
-            </button>
-            <button
-              type="button"
-              className="popover-item"
-              onClick={() => {
-                setShowLanding(true)
-                setOpenMenu(null)
-              }}
-            >
-              <i className="fa-solid fa-arrow-up-right-from-square"></i>
-              <span>View Landing Page</span>
             </button>
             {apiMode === 'api' && (
               <button

@@ -138,12 +138,11 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await page.locator('#edit-task-status').selectOption('done')
     await page.getByRole('button', { name: 'Save Changes' }).click()
 
-    // Refresh browser and re-verify persisted PostgreSQL data
+    // Refresh browser while on /tasks and verify URL & PostgreSQL data persist without returning to landing
+    await expect(page).toHaveURL(/\/tasks$/)
     await page.reload({ waitUntil: 'domcontentloaded' })
-    await expect(page.locator('.landing-nav-cta')).toContainText('Open App')
-    await page.locator('.landing-nav-cta').click()
-    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
-    await page.getByRole('button', { name: 'Tasks', exact: true }).click()
+    await expect(page).toHaveURL(/\/tasks$/)
+    await expect(page.getByRole('heading', { name: 'Tasks' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Verify PostgreSQL Persistence' })).toBeVisible()
     await page.getByRole('heading', { name: 'Verify PostgreSQL Persistence' }).click()
     await expect(page.getByText('Persisted E2E comment')).toBeVisible()
@@ -262,5 +261,299 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     // Mobile responsive layout check
     await page.setViewportSize({ width: 375, height: 812 })
     await expect(page.getByRole('heading', { name: 'Tasks' })).toBeVisible()
+  })
+
+  test('URL routing: unauthenticated redirects, post-login return, route refreshes, back/forward, recovery routes, and expired session', async ({
+    page,
+    request,
+  }) => {
+    const ownerEmail = uniqueEmail('e2e_router_owner')
+    const outsiderEmail = uniqueEmail('e2e_router_outsider')
+    const password = 'StrongPassword123!'
+
+    const ownerAuth = await registerVerifyAndLoginApi(
+      request,
+      'Router Owner',
+      ownerEmail,
+      password,
+    )
+    const ownerHeaders = { Authorization: `Bearer ${ownerAuth.accessToken}` }
+
+    const outsiderAuth = await registerVerifyAndLoginApi(
+      request,
+      'Router Outsider',
+      outsiderEmail,
+      password,
+    )
+    const outsiderHeaders = { Authorization: `Bearer ${outsiderAuth.accessToken}` }
+
+    const wsRes = await request.post(`${API_URL}/workspaces`, {
+      headers: ownerHeaders,
+      data: { name: 'Router Workspace', description: 'URL persistence check' },
+    })
+    expect(wsRes.status()).toBe(201)
+    const wsId = (await wsRes.json()).id
+
+    const projRes = await request.post(`${API_URL}/projects`, {
+      headers: ownerHeaders,
+      data: { workspaceId: wsId, name: 'Router Project' },
+    })
+    expect(projRes.status()).toBe(201)
+    const projId = (await projRes.json()).id
+
+    const taskRes = await request.post(`${API_URL}/tasks`, {
+      headers: ownerHeaders,
+      data: { projectId: projId, title: 'Router Task', priority: 'high' },
+    })
+    expect(taskRes.status()).toBe(201)
+    const taskId = (await taskRes.json()).id
+
+    // Verify backend independently enforces resource-level authorization against ID tampering
+    expect((await request.get(`${API_URL}/workspaces/${wsId}`, { headers: outsiderHeaders })).status()).toBe(403)
+    expect((await request.get(`${API_URL}/projects/${projId}`, { headers: outsiderHeaders })).status()).toBe(403)
+    expect((await request.get(`${API_URL}/tasks/${taskId}`, { headers: outsiderHeaders })).status()).toBe(403)
+
+    // 1. Unauthenticated access to protected routes redirects to /login
+    await page.goto('/workspaces', { waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible()
+
+    for (const protectedPath of [
+      '/dashboard',
+      '/projects',
+      '/tasks',
+      '/analytics',
+      '/activity',
+      '/members',
+      '/settings',
+    ]) {
+      await page.evaluate((nextPath) => {
+        window.history.pushState({}, '', nextPath)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      }, protectedPath)
+      await expect(page).toHaveURL(/\/login$/)
+      await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible()
+    }
+
+    // 2. Unauthenticated visitor can navigate via router between /, /login, /register, and /resend-verification
+    await page.getByRole('button', { name: /Home/ }).click()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.locator('.landing-nav-cta')).toContainText('Sign In')
+    await page.locator('.landing-nav-cta').click()
+    await expect(page).toHaveURL(/\/login$/)
+
+    await page.getByRole('tab', { name: 'Create Account' }).click()
+    await expect(page).toHaveURL(/\/register$/)
+    await page.getByRole('button', { name: 'Resend verification email' }).click()
+    await expect(page).toHaveURL(/\/resend-verification$/)
+    await expect(page.getByRole('heading', { name: 'Resend Verification Email' })).toBeVisible()
+
+    // 3. Visiting /workspaces while unauthenticated redirects to /login, then login returns to /workspaces
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/workspaces')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/login$/)
+    await page.locator('#auth-email').fill(ownerEmail)
+    await page.locator('#auth-password').fill(password)
+    await page.locator('form button[type="submit"]').click()
+
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Router Workspace' })).toBeVisible()
+
+    // 4. Refreshing /workspaces stays on /workspaces
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Router Workspace' })).toBeVisible()
+
+    // 5. Refreshing /dashboard stays on /dashboard, and opening / while authenticated redirects to /dashboard
+    await page.getByRole('button', { name: 'Dashboard', exact: true }).click()
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+
+    // 6. Refreshing /projects and /tasks preserves route & query filters
+    await page.getByRole('button', { name: 'Workspaces', exact: true }).click()
+    await page.getByRole('heading', { name: 'Router Workspace' }).click()
+    await expect(page).toHaveURL(new RegExp(`/projects\\?workspaceId=${wsId}$`))
+    await expect(page.getByRole('heading', { name: 'Router Project' })).toBeVisible()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(new RegExp(`/projects\\?workspaceId=${wsId}$`))
+    await expect(page.getByRole('heading', { name: 'Router Project' })).toBeVisible()
+
+    await page.getByRole('heading', { name: 'Router Project' }).click()
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?projectId=${projId}$`))
+    await expect(page.getByRole('heading', { name: 'Router Task' })).toBeVisible()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?projectId=${projId}$`))
+    await expect(page.getByRole('heading', { name: 'Router Task' })).toBeVisible()
+
+    // 7. Browser back and forward navigation across authenticated routes
+    await page.getByRole('button', { name: 'Workspaces', exact: true }).click()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await page.getByRole('button', { name: 'Projects', exact: true }).click()
+    await expect(page).toHaveURL(/\/projects$/)
+    await page.getByRole('button', { name: 'Tasks', exact: true }).click()
+    await expect(page).toHaveURL(/\/tasks$/)
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects$/)
+    await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible()
+
+    await page.goBack()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Workspaces' })).toBeVisible()
+
+    await page.goForward()
+    await expect(page).toHaveURL(/\/projects$/)
+    await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible()
+
+    // 8. Expired/invalid refresh session clears auth state and redirects to /login
+    await page.route(`${API_URL}/auth/refresh`, (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'Refresh token has expired.' }),
+      }),
+    )
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible()
+    await page.unroute(`${API_URL}/auth/refresh`)
+  })
+
+  test('initApp session recovery: 401 redirects to login; 500, network failure, and timeout preserve route and recover on retry', async ({
+    page,
+    request,
+  }) => {
+    const email = uniqueEmail('e2e_recovery_owner')
+    const password = 'StrongPassword123!'
+
+    const auth = await registerVerifyAndLoginApi(request, 'Recovery Owner', email, password)
+    const headers = { Authorization: `Bearer ${auth.accessToken}` }
+
+    const wsRes = await request.post(`${API_URL}/workspaces`, {
+      headers,
+      data: { name: 'Recovery Space', description: 'Transient error resilience' },
+    })
+    expect(wsRes.status()).toBe(201)
+
+    // Initial unauthenticated visit to /workspaces -> 401 on refresh -> /login -> login restores /workspaces
+    await page.route(`${API_URL}/auth/refresh`, (route) =>
+      route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: 'Refresh token was not provided.' }),
+      }),
+    )
+    await page.goto('/workspaces', { waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/login$/)
+    await page.unroute(`${API_URL}/auth/refresh`)
+
+    await page.locator('#auth-email').fill(email)
+    await page.locator('#auth-password').fill(password)
+    await page.locator('form button[type="submit"]').click()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toBeVisible()
+
+    // 1. 500 error on /auth/refresh during reload: preserves /workspaces, hides protected data, recovers on Retry
+    let refreshMode = '500'
+    await page.route(`${API_URL}/auth/refresh`, (route) => {
+      if (refreshMode === '500') {
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Internal Server Error' }),
+        })
+      }
+      if (refreshMode === 'network') {
+        return route.abort('failed')
+      }
+      if (refreshMode === 'timeout') {
+        return route.abort('timedout')
+      }
+      if (refreshMode === '401') {
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Refresh token has expired.' }),
+        })
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(auth),
+      })
+    })
+
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Connecting to Server' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toHaveCount(0)
+
+    refreshMode = '200'
+    await page.getByRole('button', { name: 'Retry Connection' }).click()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toBeVisible()
+
+    // 2. Network failure on /health during reload: preserves /workspaces, never falls back to offline demo, recovers on Retry
+    await page.route(`${API_URL}/health`, (route) => route.abort('failed'))
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Connecting to Server' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toHaveCount(0)
+    await page.unroute(`${API_URL}/health`)
+
+    await page.getByRole('button', { name: 'Retry Connection' }).click()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toBeVisible()
+
+    // 3. Timeout on /auth/refresh during reload: preserves /workspaces, shows retry state, recovers on Retry
+    refreshMode = 'timeout'
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Connecting to Server' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toHaveCount(0)
+
+    refreshMode = '200'
+    await page.getByRole('button', { name: 'Retry Connection' }).click()
+    await expect(page).toHaveURL(/\/workspaces$/)
+    await expect(page.getByRole('heading', { name: 'Recovery Space' })).toBeVisible()
+
+    // 4. Mid-session 500 on /auth/refresh must NOT clear an already-authenticated session
+    refreshMode = '500'
+    let failAnalytics401Once = true
+    await page.route(`${API_URL}/analytics/summary*`, (route) => {
+      if (failAnalytics401Once) {
+        failAnalytics401Once = false
+        return route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: 'Access token expired' }),
+        })
+      }
+      return route.continue()
+    })
+    await page.getByRole('button', { name: 'Analytics', exact: true }).click()
+    await expect(page).toHaveURL(/\/analytics$/)
+    await expect(page.getByRole('heading', { name: 'Analytics' })).toBeVisible()
+    await page.unroute(`${API_URL}/analytics/summary*`)
+
+    // 5. 401 on /auth/refresh during reload clears session and redirects to /login without rendering protected content
+    refreshMode = '401'
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page).toHaveURL(/\/login$/)
+    await expect(page.getByRole('button', { name: 'Sign In', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Analytics' })).toHaveCount(0)
+    await page.unroute(`${API_URL}/auth/refresh`)
   })
 })
