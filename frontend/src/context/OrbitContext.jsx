@@ -6,7 +6,6 @@ import { AUTH_VIEW_TO_PATH, PATH_TO_TAB, TAB_TO_PATH } from '../routes/routePath
 import {
   AVATAR_PALETTES,
   TASK_STATUSES,
-  createInitialData,
   getInitials,
   getOffsetIsoDate,
   isTaskOverdue,
@@ -43,7 +42,6 @@ async function executeSessionInit({
   signal,
   alreadyAuthenticated,
   apiConnectedRef,
-  setApiMode,
   setIsBootstrapping,
   setApiError,
   setConnectionError,
@@ -75,7 +73,6 @@ async function executeSessionInit({
   }
 
   apiConnectedRef.current = true
-  setApiMode('api')
   setIsBootstrapping(true)
   try {
     const authData = await orbitApi.refresh({ timeoutMs: INIT_TIMEOUT_MS })
@@ -128,7 +125,6 @@ export function OrbitProvider({ children }) {
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search])
 
   const [state, setState] = useState(createEmptyApiState)
-  const [apiMode, setApiMode] = useState('api')
   const [authStatus, setAuthStatus] = useState('checking') // 'checking' | 'authenticated' | 'unauthenticated' | 'unavailable'
   const [authUser, setAuthUser] = useState(null)
   const [authPromptTab, setAuthPromptTab] = useState('login')
@@ -238,7 +234,6 @@ export function OrbitProvider({ children }) {
     try {
       const serverState = await orbitApi.fetchBootstrapState()
       apiConnectedRef.current = true
-      setApiMode('api')
       setApiError('')
       setConnectionError('')
       setSessionExpiredMessage('')
@@ -274,7 +269,6 @@ export function OrbitProvider({ children }) {
         signal,
         alreadyAuthenticated: authStatusRef.current === 'authenticated',
         apiConnectedRef,
-        setApiMode,
         setIsBootstrapping,
         setApiError,
         setConnectionError,
@@ -485,7 +479,6 @@ export function OrbitProvider({ children }) {
   const getWorkspaceRole = useCallback(
     (workspaceId) => {
       if (!workspaceId) return null
-      if (apiMode === 'offline') return 'Owner'
       const ws = state.workspaces.find((w) => w.id === workspaceId)
       if (!ws) return null
       if (ws.ownerId && ws.ownerId === currentUserMember.id) return 'Owner'
@@ -493,7 +486,7 @@ export function OrbitProvider({ children }) {
       const entry = roster.find((m) => m.memberId === currentUserMember.id)
       return entry?.role || null
     },
-    [apiMode, currentUserMember.id, state.workspaceMembersByWsId, state.workspaces],
+    [currentUserMember.id, state.workspaceMembersByWsId, state.workspaces],
   )
 
   const canManageWorkspace = useCallback(
@@ -510,21 +503,18 @@ export function OrbitProvider({ children }) {
   )
 
   const canManageAnyWorkspace = useMemo(
-    () =>
-      apiMode === 'offline' ||
-      state.workspaces.some((ws) => canManageWorkspace(ws.id)),
-    [apiMode, canManageWorkspace, state.workspaces],
+    () => state.workspaces.some((ws) => canManageWorkspace(ws.id)),
+    [canManageWorkspace, state.workspaces],
   )
 
   const getProjectRole = useCallback(
     (projectId) => {
       if (!projectId) return null
-      if (apiMode === 'offline') return 'Owner'
       const roster = state.projectMembersByProjectId?.[projectId] || []
       const entry = roster.find((m) => m.memberId === currentUserMember.id)
       return entry?.role || null
     },
-    [apiMode, currentUserMember.id, state.projectMembersByProjectId],
+    [currentUserMember.id, state.projectMembersByProjectId],
   )
 
   const canManageProject = useCallback(
@@ -542,20 +532,18 @@ export function OrbitProvider({ children }) {
 
   const canEditTasksInProject = useCallback(
     (projectId) => {
-      if (apiMode === 'offline') return true
       const role = getProjectRole(projectId)
       return role === 'Owner' || role === 'Admin' || role === 'Member'
     },
-    [apiMode, getProjectRole],
+    [getProjectRole],
   )
 
   const canDeleteTasksInProject = useCallback(
     (projectId) => {
-      if (apiMode === 'offline') return true
       const role = getProjectRole(projectId)
       return role === 'Owner' || role === 'Admin'
     },
-    [apiMode, getProjectRole],
+    [getProjectRole],
   )
 
   const canDeleteTask = useCallback(
@@ -567,21 +555,16 @@ export function OrbitProvider({ children }) {
   )
 
   const isAnyWorkspaceOwner = useCallback(
-    (memberId) => {
-      if (apiMode === 'offline') return memberId === 'm-ts'
-      return state.workspaces.some((ws) => ws.ownerId === memberId)
-    },
-    [apiMode, state.workspaces],
+    (memberId) => state.workspaces.some((ws) => ws.ownerId === memberId),
+    [state.workspaces],
   )
 
   const canManageTeamMember = useCallback(
-    (memberId) => {
-      if (apiMode === 'offline') return true
-      return state.workspaces.some(
+    (memberId) =>
+      state.workspaces.some(
         (ws) => canManageWorkspace(ws.id) && (ws.memberIds || []).includes(memberId),
-      )
-    },
-    [apiMode, canManageWorkspace, state.workspaces],
+      ),
+    [canManageWorkspace, state.workspaces],
   )
 
   const prependActivity = (activities, activity) => [
@@ -1791,25 +1774,17 @@ export function OrbitProvider({ children }) {
   )
 
   const resetDemoData = useCallback(() => {
-    if (apiConnectedRef.current) {
-      orbitApi
-        .resetDemo()
-        .then(() => orbitApi.fetchBootstrapState())
-        .then((serverState) => {
-          setState(serverState)
-          setSelectedWorkspaceFilter('all')
-          setSelectedProjectFilter('all')
-          pushToast('Demo data restored', 'info')
-        })
-        .catch((err) => pushToast(err.message || 'Failed to reset demo data', 'error'))
-      return
-    }
-
-    const fresh = createInitialData()
-    setState({ ...fresh, workspaceMembersByWsId: {}, projectMembersByProjectId: {} })
-    setSelectedWorkspaceFilter('all')
-    setSelectedProjectFilter('all')
-    pushToast('Demo data restored to defaults')
+    if (!apiConnectedRef.current) return
+    orbitApi
+      .resetDemo()
+      .then(() => orbitApi.fetchBootstrapState())
+      .then((serverState) => {
+        setState(serverState)
+        setSelectedWorkspaceFilter('all')
+        setSelectedProjectFilter('all')
+        pushToast('Demo data restored', 'info')
+      })
+      .catch((err) => pushToast(err.message || 'Failed to reset demo data', 'error'))
   }, [pushToast, setSelectedProjectFilter, setSelectedWorkspaceFilter])
 
   // --- Computed statistics ---
@@ -1828,7 +1803,6 @@ export function OrbitProvider({ children }) {
 
   const value = {
     state,
-    apiMode,
     authStatus,
     authUser,
     authPromptTab,

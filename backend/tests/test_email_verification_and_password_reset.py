@@ -141,12 +141,15 @@ def test_forgot_and_reset_password_session_revocation_and_rate_limits(
     verify_tok = extract_latest_email_token(client, "reset_user@example.com")
     assert client.post("/api/v1/auth/verify-email", json={"token": verify_tok}).status_code == 200
 
-    # Sign in twice to establish active refresh sessions
+    # Sign in to establish an active refresh cookie session
     login1 = client.post(
         "/api/v1/auth/login",
         json={"email": "reset_user@example.com", "password": "InitialPass123!"},
-    ).json()
-    refresh_token_1 = login1["refreshToken"]
+    )
+    assert login1.status_code == 200
+    assert "refreshToken" not in login1.json()
+    refresh_cookie_1 = client.cookies.get("orbitflow_refresh_token", path="/api/v1/auth")
+    assert refresh_cookie_1
 
     # Forgot password returns identical generic 200 for nonexistent & registered emails
     client.app.state.email_provider.outbox.clear()
@@ -224,7 +227,14 @@ def test_forgot_and_reset_password_session_revocation_and_rate_limits(
         == 401
     )
     assert (
-        client.post("/api/v1/auth/refresh", json={"refreshToken": refresh_token_1}).status_code
+        client.post(
+            "/api/v1/auth/refresh",
+            headers={
+                "Origin": "http://localhost:5173",
+                "X-Requested-With": "XMLHttpRequest",
+                "Cookie": f"orbitflow_refresh_token={refresh_cookie_1}",
+            },
+        ).status_code
         == 401
     )
 

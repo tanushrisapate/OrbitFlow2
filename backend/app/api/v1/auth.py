@@ -1,16 +1,19 @@
-from fastapi import APIRouter, Body, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Request, Response, status
 
 from app.core.config import get_settings
-from app.core.dependencies import get_auth_service, get_current_user, rate_limit_auth
+from app.core.dependencies import (
+    get_auth_service,
+    get_current_user,
+    rate_limit_auth,
+    require_csrf_protection,
+)
 from app.core.exceptions import UnauthorizedError
 from app.models import User
 from app.schemas import (
     AuthResponse,
     ForgotPasswordRequest,
     LoginRequest,
-    LogoutRequest,
     MessageResponse,
-    RefreshRequest,
     RegisterRequest,
     RegisterResponse,
     ResendVerificationRequest,
@@ -47,9 +50,9 @@ def _clear_refresh_cookie(response: Response) -> None:
     )
 
 
-def _extract_refresh_token(request: Request, body_token: str | None) -> str:
+def _extract_refresh_token(request: Request) -> str:
     settings = get_settings()
-    token = body_token or request.cookies.get(settings.refresh_cookie_name)
+    token = request.cookies.get(settings.refresh_cookie_name)
     if not token:
         raise UnauthorizedError("Refresh token was not provided.")
     return token
@@ -129,37 +132,39 @@ def login(
     response: Response,
     service: AuthService = Depends(get_auth_service),
 ) -> AuthResponse:
-    result = service.login(payload)
-    _set_refresh_cookie(response, result.refresh_token)
+    result, raw_refresh = service.login(payload)
+    _set_refresh_cookie(response, raw_refresh)
     return result
 
 
 @router.post(
     "/refresh",
     response_model=AuthResponse,
-    dependencies=[Depends(rate_limit_auth("refresh"))],
+    dependencies=[Depends(require_csrf_protection), Depends(rate_limit_auth("refresh"))],
 )
 def refresh_tokens(
     request: Request,
     response: Response,
-    payload: RefreshRequest | None = Body(default=None),
     service: AuthService = Depends(get_auth_service),
 ) -> AuthResponse:
-    token = _extract_refresh_token(request, payload.refresh_token if payload else None)
-    result = service.refresh(RefreshRequest(refresh_token=token))
-    _set_refresh_cookie(response, result.refresh_token)
+    token = _extract_refresh_token(request)
+    result, raw_refresh = service.refresh(token)
+    _set_refresh_cookie(response, raw_refresh)
     return result
 
 
-@router.post("/logout", response_model=MessageResponse)
+@router.post(
+    "/logout",
+    response_model=MessageResponse,
+    dependencies=[Depends(require_csrf_protection), Depends(rate_limit_auth("logout"))],
+)
 def logout(
     request: Request,
     response: Response,
-    payload: LogoutRequest | None = Body(default=None),
     service: AuthService = Depends(get_auth_service),
 ) -> MessageResponse:
-    token = _extract_refresh_token(request, payload.refresh_token if payload else None)
-    service.logout(LogoutRequest(refresh_token=token))
+    token = _extract_refresh_token(request)
+    service.logout(token)
     _clear_refresh_cookie(response)
     return MessageResponse(detail="Logged out successfully.")
 

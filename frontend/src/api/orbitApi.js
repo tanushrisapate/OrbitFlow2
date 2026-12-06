@@ -151,6 +151,9 @@ async function refreshAccessSession(options = {}) {
     const res = await rawFetch('/auth/refresh', {
       method: 'POST',
       skipAuth: true,
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       timeoutMs: options.timeoutMs,
     })
     if (!res.ok) {
@@ -270,6 +273,9 @@ export const orbitApi = {
         method: 'POST',
         skipAuth: true,
         retryOn401: false,
+        headers: {
+          'X-Requested-With': 'XMLHttpRequest',
+        },
       })
     } finally {
       setAccessToken(null)

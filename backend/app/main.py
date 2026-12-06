@@ -82,7 +82,7 @@ def create_app(init_db_on_startup: bool = True) -> FastAPI:
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "Accept"],
+        allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
         expose_headers=["X-Total-Count"],
     )
 

@@ -36,9 +36,7 @@ from app.schemas import (
     AuthResponse,
     ForgotPasswordRequest,
     LoginRequest,
-    LogoutRequest,
     MessageResponse,
-    RefreshRequest,
     RegisterRequest,
     RegisterResponse,
     ResendVerificationRequest,
@@ -85,7 +83,7 @@ class AuthService:
         self.password_reset_token_repo = password_reset_token_repo
         self.email_service = email_service
 
-    def _issue_tokens(self, user: User) -> AuthResponse:
+    def _issue_tokens(self, user: User) -> tuple[AuthResponse, str]:
         settings = get_settings()
         access_token, expires_in = create_access_token(
             subject=user.id,
@@ -103,11 +101,13 @@ class AuthService:
         self.refresh_token_repo.add(refresh_record)
         self.refresh_token_repo.commit()
 
-        return AuthResponse(
-            access_token=access_token,
-            refresh_token=raw_refresh,
-            expires_in=expires_in,
-            user=UserResponse.model_validate(user),
+        return (
+            AuthResponse(
+                access_token=access_token,
+                expires_in=expires_in,
+                user=UserResponse.model_validate(user),
+            ),
+            raw_refresh,
         )
 
     def _create_and_send_verification(self, user: User) -> None:
@@ -310,7 +310,7 @@ class AuthService:
             detail="Password has been reset successfully. You can now sign in with your new password."
         )
 
-    def login(self, payload: LoginRequest) -> AuthResponse:
+    def login(self, payload: LoginRequest) -> tuple[AuthResponse, str]:
         clean_email = str(payload.email).strip().lower()
         user = self.user_repo.get_by_email(clean_email)
         if user is None:
@@ -326,9 +326,9 @@ class AuthService:
             )
         return self._issue_tokens(user)
 
-    def refresh(self, payload: RefreshRequest) -> AuthResponse:
+    def refresh(self, refresh_token: str) -> tuple[AuthResponse, str]:
         now = datetime.now(timezone.utc)
-        token_hash = hash_token(payload.refresh_token)
+        token_hash = hash_token(refresh_token)
         stored = self.refresh_token_repo.get_by_token_hash(token_hash, for_update=True)
         if stored is None:
             raise UnauthorizedError("Invalid refresh token.")
@@ -353,8 +353,8 @@ class AuthService:
         stored.revoked_at = now
         return self._issue_tokens(user)
 
-    def logout(self, payload: LogoutRequest) -> None:
-        token_hash = hash_token(payload.refresh_token)
+    def logout(self, refresh_token: str) -> None:
+        token_hash = hash_token(refresh_token)
         stored = self.refresh_token_repo.get_by_token_hash(token_hash, for_update=True)
         if stored is None:
             raise UnauthorizedError("Invalid refresh token.")

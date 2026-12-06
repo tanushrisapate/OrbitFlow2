@@ -27,18 +27,18 @@
 ## Authentication
 
 **User shape (`UserResponse`):** `{ id, email, fullName, isActive, memberId, createdAt, updatedAt }`  
-**Auth bundle (`AuthResponse`):** `{ accessToken, refreshToken, tokenType: "bearer", expiresIn, user }`
+**Auth bundle (`AuthResponse`):** `{ accessToken, tokenType: "bearer", expiresIn, user }`
 
 - **Access token TTL:** Short-lived (`15` minutes default via `ACCESS_TOKEN_EXPIRE_MINUTES`).
-- **Refresh token cookie:** `/auth/register`, `/auth/login`, and `/auth/refresh` set an `HttpOnly` cookie (`orbitflow_refresh_token`, `Path=/api/v1/auth`, `SameSite=lax`, `Secure=true` in production). `/auth/refresh` and `/auth/logout` accept the refresh token from either the `HttpOnly` cookie or the JSON body and use row-locked DB transactions (`SELECT ... FOR UPDATE`).
+- **Refresh token cookie:** `/auth/login` and `/auth/refresh` set an `HttpOnly` cookie (`orbitflow_refresh_token`, `Path=/api/v1/auth`, `SameSite=lax`, `Secure=true` in production). `/auth/refresh` and `/auth/logout` read the refresh token exclusively from the `HttpOnly` cookie (never exposed in or accepted via JSON bodies), enforce CSRF validation (trusted `Origin` in `CORS_ORIGINS` plus `X-Requested-With: XMLHttpRequest`), and use row-locked DB transactions (`SELECT ... FOR UPDATE`).
 - **Rate limiting:** `/auth/login`, `/auth/register`, and `/auth/refresh` enforce per-IP sliding-window rate limits (`429 Too Many Requests` + `Retry-After` header; swap to Redis-backed store in multi-instance production).
 
 | Method | Path | Body / Headers | Response |
 | --- | --- | --- | --- |
-| `POST` | `/auth/register` | `{ fullName, email, password }` (password ≥ 8 chars) | `201 AuthResponse` + sets `HttpOnly` refresh cookie (`409` duplicate email, `429` rate limit) |
-| `POST` | `/auth/login` | `{ email, password }` | `200 AuthResponse` + sets `HttpOnly` refresh cookie (`401` invalid creds, `403` inactive, `429` rate limit) |
-| `POST` | `/auth/refresh` | Cookie or `{ refreshToken }` (rotates refresh token) | `200 AuthResponse` + sets rotated `HttpOnly` cookie (`401` invalid/revoked/expired, `429` rate limit) |
-| `POST` | `/auth/logout` | Cookie or `{ refreshToken }` (revokes & clears cookie) | `200 { detail }` |
+| `POST` | `/auth/register` | `{ fullName, email, password }` (password ≥ 8 chars) | `201 RegisterResponse` (`409` duplicate email, `429` rate limit) |
+| `POST` | `/auth/login` | `{ email, password }` | `200 AuthResponse` + sets `HttpOnly` refresh cookie (`401` invalid creds, `403` inactive/unverified, `429` rate limit) |
+| `POST` | `/auth/refresh` | `HttpOnly` cookie only (rotates refresh token) | `200 AuthResponse` + sets rotated `HttpOnly` cookie (`401` invalid/revoked/expired, `429` rate limit) |
+| `POST` | `/auth/logout` | `HttpOnly` cookie only (revokes & clears cookie) | `200 { detail }` |
 | `GET` | `/auth/me` | `Authorization: Bearer <accessToken>` | `200 UserResponse` |
 
 ---

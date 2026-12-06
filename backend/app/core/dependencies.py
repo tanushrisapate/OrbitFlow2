@@ -247,3 +247,20 @@ def rate_limit_auth(scope: str):
             limiter.check(request, scope)
 
     return _dependency
+
+
+def require_csrf_protection(request: Request) -> None:
+    """Validate trusted Origin and X-Requested-With header on cookie-authenticated endpoints."""
+    settings = get_settings()
+    origin = (request.headers.get("origin") or "").strip().rstrip("/").lower()
+    allowed_origins = {
+        item.strip().rstrip("/").lower()
+        for item in settings.cors_origin_list
+        if item.strip() and item.strip() != "*"
+    }
+    if not origin or origin not in allowed_origins:
+        raise ForbiddenError("Cross-site request rejected: untrusted or missing Origin.")
+
+    requested_with = (request.headers.get("x-requested-with") or "").strip()
+    if requested_with != "XMLHttpRequest":
+        raise ForbiddenError("Missing or invalid X-Requested-With header.")

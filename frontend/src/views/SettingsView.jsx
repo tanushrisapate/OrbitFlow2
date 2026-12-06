@@ -7,7 +7,6 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export default function SettingsView() {
   const {
     state,
-    apiMode,
     currentUserMember,
     isAnyWorkspaceOwner,
     updateSettings,
@@ -17,8 +16,7 @@ export default function SettingsView() {
   const [errors, setErrors] = useState({})
 
   const canResetDemo =
-    import.meta.env.DEV &&
-    (apiMode === 'offline' || isAnyWorkspaceOwner(currentUserMember.id))
+    import.meta.env.DEV && isAnyWorkspaceOwner(currentUserMember.id)
 
   const userName = draft.userName ?? state.settings.userName
   const userEmail = draft.userEmail ?? state.settings.userEmail

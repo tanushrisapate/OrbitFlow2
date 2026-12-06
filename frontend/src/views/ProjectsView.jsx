@@ -12,7 +12,6 @@ import {
 export default function ProjectsView() {
   const {
     state,
-    apiMode,
     currentUserMember,
     canManageWorkspace,
     canManageAnyWorkspace,
@@ -212,9 +211,7 @@ export default function ProjectsView() {
     setInviteMemberId('')
     setInviteRole('Member')
     setMembersModalProjId(project.id)
-    if (apiMode === 'api') {
-      refreshProjectMembers(project.id)
-    }
+    refreshProjectMembers(project.id)
   }
 
   const toggleMember = (id) => {
@@ -776,7 +773,7 @@ export default function ProjectsView() {
             })}
           </div>
 
-          {canManageModalProj && apiMode === 'api' && (
+          {canManageModalProj && (
             <form className="ws-member-invite-form" onSubmit={handleInviteSubmit}>
               <h4>Add Workspace Member to Project</h4>
               <div className="ws-invite-row">

@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -146,6 +146,27 @@ class Settings(BaseSettings):
             if frontend_origin not in origins:
                 raise ValueError(
                     "FRONTEND_BASE_URL origin must be included in CORS_ORIGINS in production."
+                )
+            parsed_db = urlparse(self.database_url.strip())
+            if parsed_db.scheme.lower().startswith("sqlite"):
+                raise ValueError(
+                    "SQLite is not permitted in production; configure PostgreSQL with SSL."
+                )
+            secure_ssl_modes = {"require", "verify-ca", "verify-full"}
+            configured_ssl_mode = (self.db_ssl_mode or "").strip().lower()
+            query_params = parse_qs(parsed_db.query)
+            url_ssl_mode = (query_params.get("sslmode", [""])[0] or "").strip().lower()
+            if configured_ssl_mode and configured_ssl_mode not in secure_ssl_modes:
+                raise ValueError(
+                    "DB_SSL_MODE must be 'require', 'verify-ca', or 'verify-full' in production."
+                )
+            if url_ssl_mode and url_ssl_mode not in secure_ssl_modes:
+                raise ValueError(
+                    "DATABASE_URL sslmode must be 'require', 'verify-ca', or 'verify-full' in production."
+                )
+            if not (url_ssl_mode in secure_ssl_modes or configured_ssl_mode in secure_ssl_modes):
+                raise ValueError(
+                    "Production database connections must enforce SSL via DB_SSL_MODE=require or sslmode=require in DATABASE_URL."
                 )
         return self
 

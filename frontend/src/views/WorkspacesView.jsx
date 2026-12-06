@@ -7,7 +7,6 @@ import { AVATAR_PALETTES, WORKSPACE_THEMES } from '../data/initialData'
 export default function WorkspacesView() {
   const {
     state,
-    apiMode,
     currentUserMember,
     getWorkspaceRole,
     canManageWorkspace,
@@ -137,9 +136,7 @@ export default function WorkspacesView() {
     setInviteMemberId('')
     setInviteRole('Member')
     setMembersModalWsId(ws.id)
-    if (apiMode === 'api') {
-      refreshWorkspaceMembers(ws.id)
-    }
+    refreshWorkspaceMembers(ws.id)
   }
 
   const toggleMember = (id) => {
@@ -525,7 +522,7 @@ export default function WorkspacesView() {
                   <div className="ws-member-actions">
                     {isOwner ? (
                       <span className="role-pill-sm owner">Owner</span>
-                    ) : canManageModalWs && apiMode === 'api' ? (
+                    ) : canManageModalWs ? (
                       <>
                         <select
                           className="select-control"
@@ -564,7 +561,7 @@ export default function WorkspacesView() {
             })}
           </div>
 
-          {canManageModalWs && apiMode === 'api' && (
+          {canManageModalWs && (
             <form onSubmit={handleInviteSubmit} style={{ marginTop: 12 }}>
               <div className="form-row-2">
                 <div className="form-group" style={{ marginBottom: 0 }}>
@@ -620,7 +617,7 @@ export default function WorkspacesView() {
               </div>
             </form>
           )}
-          {(!canManageModalWs || apiMode !== 'api') && (
+          {!canManageModalWs && (
             <div className="modal-footer">
               <button
                 type="button"

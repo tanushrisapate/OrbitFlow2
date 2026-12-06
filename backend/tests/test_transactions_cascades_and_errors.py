@@ -208,6 +208,8 @@ def test_demo_reset_requires_owner_and_disabled_in_production(
     monkeypatch.setenv("EMAIL_PROVIDER", "resend")
     monkeypatch.setenv("RESEND_API_KEY", "re_test_prod_key_123456")
     monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/orbitflow")
+    monkeypatch.setenv("DB_SSL_MODE", "require")
     get_settings.cache_clear()
     try:
         prod_app = create_app(init_db_on_startup=False)

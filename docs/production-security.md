@@ -43,8 +43,8 @@
 - `REFRESH_COOKIE_SECURE=true` (automatic when `APP_ENV=production`; must not be `false`)
 - `REFRESH_COOKIE_SAMESITE=lax` for same-site subdomains (e.g. `app.yourdomain.com` + `api.yourdomain.com`) OR `REFRESH_COOKIE_SAMESITE=none` when frontend and backend are hosted on separate Public Suffix domains (e.g. `*.vercel.app` + `*.onrender.com`)
 - `AUTO_SEED_DEMO=false` (enforced off in production; setting `true` fails startup validation)
-- `TRUST_PROXY_HEADERS=true` only when deployed directly behind a trusted reverse proxy that sets/appends `X-Forwarded-For`
-- `AUTH_RATE_LIMIT_MAX_REQUESTS=10` and `AUTH_RATE_LIMIT_WINDOW_SECONDS=60`
+- `TRUST_PROXY_HEADERS=true` only when deployed directly behind a trusted reverse proxy that sets/appends `X-Forwarded-For` (e.g., Render). Note that `SlidingWindowRateLimiter` uses per-process in-memory state: counters are reset on restarts/spin-downs and are not shared across multiple workers or horizontal instances (use Redis or edge/WAF rate limiting if scaling beyond a single worker).
+- `AUTH_RATE_LIMIT_MAX_REQUESTS=10` and `AUTH_RATE_LIMIT_WINDOW_SECONDS=60` (applied to `/register`, `/verify-email`, `/resend-verification`, `/forgot-password`, `/reset-password`, `/login`, `/refresh`, and `/logout`)
 - `LOG_LEVEL=INFO`
 
 ### Cross-Origin Deployment & Refresh Cookie Compatibility (Vercel + Render)

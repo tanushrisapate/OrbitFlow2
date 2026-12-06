@@ -8,6 +8,12 @@ from app.core.security import create_access_token, hash_token
 from app.models import EmailVerificationToken, RefreshToken, User
 
 
+CSRF_HEADERS = {
+    "Origin": "http://localhost:5173",
+    "X-Requested-With": "XMLHttpRequest",
+}
+
+
 def _extract_token(client, email: str) -> str:
     matches = [m for m in client.app.state.email_provider.outbox if m.to.lower() == email.lower()]
     assert matches, f"Expected email for {email}"
@@ -79,10 +85,13 @@ def test_register_creates_user_member_and_rejects_duplicates(client, db_session_
         json={"email": "alice@orbitflow.com", "password": "StrongPassword123!"},
     )
     assert login.status_code == 200
-    assert login.json()["accessToken"]
-    assert login.json()["refreshToken"]
-    assert login.json()["user"]["isVerified"] is True
-    assert login.json()["user"]["memberId"] is not None
+    login_json = login.json()
+    assert login_json["accessToken"]
+    assert "refreshToken" not in login_json
+    assert "refresh_token" not in login_json
+    assert "orbitflow_refresh_token=" in login.headers.get("set-cookie", "")
+    assert login_json["user"]["isVerified"] is True
+    assert login_json["user"]["memberId"] is not None
 
     # Duplicate email (case-insensitive) -> 409 Conflict
     dup = client.post(
@@ -135,7 +144,9 @@ def test_login_invalid_credentials_and_inactive_user(client, db_session_factory)
     assert ok.status_code == 200
     login_data = ok.json()
     assert login_data["accessToken"]
-    assert login_data["refreshToken"]
+    assert "refreshToken" not in login_data
+    assert "refresh_token" not in login_data
+    assert "orbitflow_refresh_token=" in ok.headers.get("set-cookie", "")
     assert login_data["user"]["email"] == "bob@orbitflow.com"
 
     # Wrong password -> 401
@@ -206,66 +217,110 @@ def test_jwt_validation_current_user_and_expired_access_token(client):
 
 
 def test_refresh_token_rotation_expiration_and_logout(client, db_session_factory):
-    reg = _register_verify_login(client, "Dev Nair", "dev@orbitflow.com", "DevPassword123!")
+    _register_verify_login(client, "Dev Nair", "dev@orbitflow.com", "DevPassword123!")
 
-    first_refresh = reg["refreshToken"]
+    first_refresh = client.cookies.get("orbitflow_refresh_token", path="/api/v1/auth")
+    assert first_refresh
 
-    # Refresh rotates token pair
-    refreshed = client.post("/api/v1/auth/refresh", json={"refreshToken": first_refresh})
+    # Request-body fallback is disabled: body without HttpOnly cookie must fail with 401
+    client.cookies.clear()
+    body_only_refresh = client.post(
+        "/api/v1/auth/refresh",
+        json={"refreshToken": first_refresh},
+        headers=CSRF_HEADERS,
+    )
+    assert body_only_refresh.status_code == 401
+    body_only_logout = client.post(
+        "/api/v1/auth/logout",
+        json={"refreshToken": first_refresh},
+        headers=CSRF_HEADERS,
+    )
+    assert body_only_logout.status_code == 401
+
+    # Refresh using HttpOnly cookie + trusted Origin + X-Requested-With rotates token pair and omits refreshToken from JSON
+    refreshed = client.post(
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Cookie": f"orbitflow_refresh_token={first_refresh}"},
+    )
     assert refreshed.status_code == 200
     new_data = refreshed.json()
-    second_refresh = new_data["refreshToken"]
+    assert new_data["accessToken"]
+    assert "refreshToken" not in new_data
+    assert "refresh_token" not in new_data
+    second_refresh = client.cookies.get("orbitflow_refresh_token", path="/api/v1/auth")
+    assert second_refresh
     assert second_refresh != first_refresh
 
-    # Reusing already-rotated refresh token fails AND revokes active tokens for user
-    replay = client.post("/api/v1/auth/refresh", json={"refreshToken": first_refresh})
+    # Reusing already-rotated refresh cookie fails AND revokes active tokens for user
+    client.cookies.clear()
+    replay = client.post(
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Cookie": f"orbitflow_refresh_token={first_refresh}"},
+    )
     assert replay.status_code == 401
     assert replay.json() == {"detail": "Refresh token has been revoked."}
 
     second_after_replay = client.post(
-        "/api/v1/auth/refresh", json={"refreshToken": second_refresh}
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Cookie": f"orbitflow_refresh_token={second_refresh}"},
     )
     assert second_after_replay.status_code == 401
 
-    # Fresh login -> logout revokes refresh token
-    login = client.post(
+    # Fresh login -> logout revokes refresh cookie in DB and clears cookie
+    login_res = client.post(
         "/api/v1/auth/login",
         json={"email": "dev@orbitflow.com", "password": "DevPassword123!"},
-    ).json()
-    logout_res = client.post(
-        "/api/v1/auth/logout", json={"refreshToken": login["refreshToken"]}
     )
+    assert login_res.status_code == 200
+    assert "refreshToken" not in login_res.json()
+    login_refresh = client.cookies.get("orbitflow_refresh_token", path="/api/v1/auth")
+    assert login_refresh
+
+    logout_res = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
     assert logout_res.status_code == 200
     assert logout_res.json() == {"detail": "Logged out successfully."}
+    assert "Max-Age=0" in logout_res.headers.get("set-cookie", "")
 
-    # Using logged-out refresh token fails -> 401
+    with db_session_factory() as db:
+        revoked_row = db.query(RefreshToken).filter(
+            RefreshToken.token_hash == hash_token(login_refresh)
+        ).one()
+        assert revoked_row.revoked_at is not None
+
+    # Replaying logged-out refresh cookie fails -> 401
     after_logout = client.post(
-        "/api/v1/auth/refresh", json={"refreshToken": login["refreshToken"]}
+        "/api/v1/auth/refresh",
+        headers={**CSRF_HEADERS, "Cookie": f"orbitflow_refresh_token={login_refresh}"},
     )
     assert after_logout.status_code == 401
     assert after_logout.json() == {"detail": "Refresh token has been revoked."}
 
-    # Logout with unknown token -> 401
+    # Logout with unknown cookie -> 401
     assert (
-        client.post("/api/v1/auth/logout", json={"refreshToken": "unknown-token"}).status_code
+        client.post(
+            "/api/v1/auth/logout",
+            headers={**CSRF_HEADERS, "Cookie": "orbitflow_refresh_token=unknown-token"},
+        ).status_code
         == 401
     )
 
-    # Expired refresh token -> 401
-    login2 = client.post(
+    # Expired refresh cookie -> 401
+    client.cookies.clear()
+    login2_res = client.post(
         "/api/v1/auth/login",
         json={"email": "dev@orbitflow.com", "password": "DevPassword123!"},
-    ).json()
+    )
+    assert login2_res.status_code == 200
+    login2_refresh = client.cookies.get("orbitflow_refresh_token", path="/api/v1/auth")
+    assert login2_refresh
     with db_session_factory() as db:
         token_row = db.query(RefreshToken).filter(
-            RefreshToken.token_hash == hash_token(login2["refreshToken"])
+            RefreshToken.token_hash == hash_token(login2_refresh)
         ).one()
         token_row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=5)
         db.commit()
 
-    expired_refresh = client.post(
-        "/api/v1/auth/refresh", json={"refreshToken": login2["refreshToken"]}
-    )
+    expired_refresh = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
     assert expired_refresh.status_code == 401
     assert expired_refresh.json() == {"detail": "Refresh token has expired."}
 
@@ -341,19 +396,23 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
     )
     assert login_res.status_code == 200
     assert login_res.json()["expiresIn"] == 900  # 15 minutes short-lived access token
+    assert "refreshToken" not in login_res.json()
+    assert "refresh_token" not in login_res.json()
     set_cookie = login_res.headers.get("set-cookie", "")
     assert "orbitflow_refresh_token=" in set_cookie
     assert "HttpOnly" in set_cookie
     assert "Path=/api/v1/auth" in set_cookie
     assert "SameSite=lax" in set_cookie
 
-    # Refresh using HttpOnly cookie only (no JSON body)
-    refreshed = client.post("/api/v1/auth/refresh")
+    # Refresh using HttpOnly cookie only (no JSON body) and verify no refreshToken in JSON
+    refreshed = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
     assert refreshed.status_code == 200
+    assert "refreshToken" not in refreshed.json()
+    assert "refresh_token" not in refreshed.json()
     assert "orbitflow_refresh_token=" in refreshed.headers.get("set-cookie", "")
 
     # Logout using HttpOnly cookie only (no JSON body) clears cookie
-    logged_out = client.post("/api/v1/auth/logout")
+    logged_out = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
     assert logged_out.status_code == 200
     assert "Max-Age=0" in logged_out.headers.get("set-cookie", "")
 
@@ -396,5 +455,65 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
     )
     assert limited.status_code == 429
     assert "retry-after" in {k.lower() for k in limited.headers.keys()}
+
+
+def test_csrf_protection_on_refresh_and_logout(client):
+    _register_verify_login(client, "CSRF User", "csrf@orbitflow.com", "CsrfPassword123!")
+
+    # Missing Origin -> 403 on both refresh and logout (even with X-Requested-With)
+    for endpoint in ("/api/v1/auth/refresh", "/api/v1/auth/logout"):
+        missing_origin = client.post(
+            endpoint, headers={"X-Requested-With": "XMLHttpRequest"}
+        )
+        assert missing_origin.status_code == 403
+
+    # Untrusted Origin -> 403 on both refresh and logout
+    for endpoint in ("/api/v1/auth/refresh", "/api/v1/auth/logout"):
+        evil_origin = client.post(
+            endpoint,
+            headers={
+                "Origin": "https://evil.example",
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        )
+        assert evil_origin.status_code == 403
+
+    # Missing or invalid X-Requested-With -> 403 even with trusted Origin
+    for endpoint in ("/api/v1/auth/refresh", "/api/v1/auth/logout"):
+        missing_xrw = client.post(
+            endpoint, headers={"Origin": "http://localhost:5173"}
+        )
+        assert missing_xrw.status_code == 403
+        invalid_xrw = client.post(
+            endpoint,
+            headers={
+                "Origin": "http://localhost:5173",
+                "X-Requested-With": "fetch",
+            },
+        )
+        assert invalid_xrw.status_code == 403
+
+    # Cookie must still be intact and valid after rejected CSRF attempts
+    ok_refresh = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+    assert ok_refresh.status_code == 200
+    assert ok_refresh.json()["accessToken"]
+
+    ok_logout = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
+    assert ok_logout.status_code == 200
+
+    # Logout rate limit protection (429 + Retry-After after 10 attempts)
+    client.app.state.auth_rate_limiter._hits.clear()
+    for _ in range(10):
+        resp = client.post(
+            "/api/v1/auth/logout",
+            headers={**CSRF_HEADERS, "Cookie": "orbitflow_refresh_token=unknown-token"},
+        )
+        assert resp.status_code == 401
+    limited_logout = client.post(
+        "/api/v1/auth/logout",
+        headers={**CSRF_HEADERS, "Cookie": "orbitflow_refresh_token=unknown-token"},
+    )
+    assert limited_logout.status_code == 429
+    assert "retry-after" in {k.lower() for k in limited_logout.headers.keys()}
 
 

@@ -6,7 +6,6 @@ export default function LandingPage() {
   const {
     state,
     stats,
-    apiMode,
     authStatus,
     authUser,
     logoutUser,
@@ -16,7 +15,7 @@ export default function LandingPage() {
   const [previewTab, setPreviewTab] = useState('tasks')
   const [activeNav, setActiveNav] = useState('home')
 
-  const isSignedIn = apiMode === 'offline' || authStatus === 'authenticated'
+  const isSignedIn = authStatus === 'authenticated'
   const sampleTasks = isSignedIn ? state.tasks.slice(0, 4) : []
   const sampleWorkspaces = isSignedIn ? state.workspaces.slice(0, 3) : []
 
@@ -70,7 +69,7 @@ export default function LandingPage() {
           </ul>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            {apiMode === 'api' && authStatus === 'authenticated' && (
+            {authStatus === 'authenticated' && (
               <button
                 type="button"
                 className="btn-secondary"
@@ -86,9 +85,7 @@ export default function LandingPage() {
             >
               {authStatus === 'authenticated' && authUser
                 ? `Open App (${authUser.fullName.split(' ')[0]})`
-                : apiMode === 'api'
-                  ? 'Sign In'
-                  : 'Get Started'}{' '}
+                : 'Sign In'}{' '}
               <i className="fa-solid fa-arrow-right"></i>
             </button>
           </div>

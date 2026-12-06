@@ -5,17 +5,16 @@ import { useOrbit } from '../context/useOrbit'
 import { isTaskOverdue } from '../data/initialData'
 
 export default function AnalyticsView() {
-  const { state, apiMode } = useOrbit()
+  const { state } = useOrbit()
   const [period, setPeriod] = useState('month')
   const [projectId, setProjectId] = useState('all')
   const [hoveredIdx, setHoveredIdx] = useState(null)
   const [renderNow] = useState(() => Date.now())
   const [reloadKey, setReloadKey] = useState(0)
-  const requestKey = `${apiMode}:${period}:${projectId}:${reloadKey}:${state.tasks.length}`
+  const requestKey = `${period}:${projectId}:${reloadKey}:${state.tasks.length}`
   const [fetchState, setFetchState] = useState({ key: '', summary: null, error: '' })
 
   useEffect(() => {
-    if (apiMode !== 'api') return
     const controller = new AbortController()
     orbitApi
       .getAnalyticsSummary(
@@ -38,11 +37,11 @@ export default function AnalyticsView() {
         }
       })
     return () => controller.abort()
-  }, [apiMode, period, projectId, requestKey])
+  }, [period, projectId, requestKey])
 
-  const apiSummary = apiMode === 'api' ? fetchState.summary : null
-  const apiError = apiMode === 'api' ? fetchState.error : ''
-  const loading = apiMode === 'api' && fetchState.key !== requestKey
+  const apiSummary = fetchState.summary
+  const apiError = fetchState.error
+  const loading = fetchState.key !== requestKey
 
   const scopedTasks = useMemo(() => {
     return state.tasks.filter((t) => {

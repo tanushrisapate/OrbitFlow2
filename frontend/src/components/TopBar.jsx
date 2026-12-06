@@ -5,7 +5,6 @@ import { useOrbit } from '../context/useOrbit'
 export default function TopBar({ title, subtitle, rightSlot = null }) {
   const {
     state,
-    apiMode,
     authUser,
     currentUserMember,
     setActiveTab,
@@ -135,19 +134,17 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
               <i className="fa-solid fa-gear"></i>
               <span>Settings & Profile</span>
             </button>
-            {apiMode === 'api' && (
-              <button
-                type="button"
-                className="popover-item danger"
-                onClick={() => {
-                  setOpenMenu(null)
-                  logoutUser()
-                }}
-              >
-                <i className="fa-solid fa-right-from-bracket"></i>
-                <span>Sign Out</span>
-              </button>
-            )}
+            <button
+              type="button"
+              className="popover-item danger"
+              onClick={() => {
+                setOpenMenu(null)
+                logoutUser()
+              }}
+            >
+              <i className="fa-solid fa-right-from-bracket"></i>
+              <span>Sign Out</span>
+            </button>
           </div>
         )}
       </div>

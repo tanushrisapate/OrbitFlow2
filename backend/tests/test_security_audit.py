@@ -325,6 +325,56 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             resend_api_key="re_test_prod_key_123456",
             email_from="no-reply@orbitflow.example.com",
         )
+    with pytest.raises(ValueError, match="SQLite"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
+            email_from="no-reply@orbitflow.example.com",
+            database_url="sqlite:///./prod.db",
+        )
+    with pytest.raises(ValueError, match="SSL"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
+            email_from="no-reply@orbitflow.example.com",
+            database_url="postgresql://user:pass@db.example.com:5432/orbitflow",
+        )
+    with pytest.raises(ValueError, match="DB_SSL_MODE"):
+        Settings(
+            app_env="production",
+            secret_key="production-grade-secret-key-at-least-32-bytes",
+            cors_origins="https://orbitflow.example.com",
+            frontend_base_url="https://orbitflow.example.com",
+            auto_seed_demo=False,
+            email_provider="resend",
+            resend_api_key="re_test_prod_key_123456",
+            email_from="no-reply@orbitflow.example.com",
+            database_url="postgresql://user:pass@db.example.com:5432/orbitflow?sslmode=require",
+            db_ssl_mode="disable",
+        )
+    # Accepts valid SSL via DATABASE_URL sslmode=require or DB_SSL_MODE=require
+    valid_url_ssl = Settings(
+        app_env="production",
+        secret_key="production-grade-secret-key-at-least-32-bytes",
+        cors_origins="https://orbitflow.example.com",
+        frontend_base_url="https://orbitflow.example.com",
+        auto_seed_demo=False,
+        email_provider="resend",
+        resend_api_key="re_test_prod_key_123456",
+        email_from="no-reply@orbitflow.example.com",
+        database_url="postgresql://user:pass@db.example.com:5432/orbitflow?sslmode=require",
+    )
+    assert valid_url_ssl.app_env == "production"
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "production-grade-secret-key-at-least-32-bytes")
@@ -334,6 +384,8 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
     monkeypatch.setenv("EMAIL_PROVIDER", "resend")
     monkeypatch.setenv("RESEND_API_KEY", "re_test_prod_key_123456")
     monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/orbitflow")
+    monkeypatch.setenv("DB_SSL_MODE", "require")
     get_settings.cache_clear()
     try:
         prod_app = create_app(init_db_on_startup=False)
@@ -347,7 +399,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
                 db.close()
 
         prod_app.dependency_overrides[get_db] = override_get_db
-        with TestClient(prod_app) as prod_client:
+        with TestClient(prod_app, base_url="https://testserver") as prod_client:
             # OpenAPI/Swagger endpoints are disabled in production
             assert prod_client.get("/docs").status_code == 404
             assert prod_client.get("/redoc").status_code == 404
@@ -422,6 +474,28 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             assert "Secure" in cookie_header
             assert "samesite=none" in cookie_header.lower()
             assert "Path=/api/v1/auth" in cookie_header
+
+            # Production CSRF check: trusted origin + X-Requested-With succeeds; untrusted/missing fails with 403
+            assert (
+                prod_client.post(
+                    "/api/v1/auth/refresh",
+                    headers={
+                        "Origin": "http://localhost:5173",
+                        "X-Requested-With": "XMLHttpRequest",
+                    },
+                ).status_code
+                == 403
+            )
+            assert (
+                prod_client.post(
+                    "/api/v1/auth/refresh",
+                    headers={
+                        "Origin": "https://orbitflow.example.com",
+                        "X-Requested-With": "XMLHttpRequest",
+                    },
+                ).status_code
+                == 200
+            )
     finally:
         get_settings.cache_clear()
 
@@ -570,4 +644,74 @@ def test_security_member_removal_escalation_cross_tenant_idor_and_rate_limits(cl
     )
     assert limited.status_code == 429
     assert "retry-after" in {k.lower() for k in limited.headers.keys()}
+
+
+def test_security_schema_input_length_limits(client):
+    owner_h, _ = _register(client, "Schema Owner", "schema_owner@example.com")
+
+    # Workspace description > 2000 rejected
+    assert (
+        client.post(
+            "/api/v1/workspaces",
+            json={"name": "Valid WS", "description": "x" * 2001},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
+    ws = client.post(
+        "/api/v1/workspaces",
+        json={"name": "Valid WS", "description": "Valid description"},
+        headers=owner_h,
+    ).json()
+    assert (
+        client.patch(
+            f"/api/v1/workspaces/{ws['id']}",
+            json={"description": "x" * 2001},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
+
+    # Project description > 2000 and symbol > 80 rejected
+    assert (
+        client.post(
+            "/api/v1/projects",
+            json={"workspaceId": ws["id"], "name": "Valid Proj", "description": "x" * 2001},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/projects",
+            json={"workspaceId": ws["id"], "name": "Valid Proj", "symbol": "s" * 81},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
+    proj = client.post(
+        "/api/v1/projects",
+        json={"workspaceId": ws["id"], "name": "Valid Proj", "description": "Ok"},
+        headers=owner_h,
+    ).json()
+
+    # Task description > 4000 rejected
+    assert (
+        client.post(
+            "/api/v1/tasks",
+            json={"projectId": proj["id"], "title": "Valid Task", "description": "x" * 4001},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
+
+    # Blank settings userRole rejected
+    assert (
+        client.patch(
+            "/api/v1/settings",
+            json={"userRole": "   "},
+            headers=owner_h,
+        ).status_code
+        == 422
+    )
 

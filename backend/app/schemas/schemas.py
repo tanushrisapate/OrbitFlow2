@@ -51,9 +51,9 @@ class HealthResponse(CamelModel):
 # --- Workspaces ---
 class WorkspaceBase(CamelModel):
     name: str = Field(..., min_length=1, max_length=160)
-    description: str = "Team collaboration workspace."
+    description: str = Field(default="Team collaboration workspace.", max_length=2000)
     theme_id: ThemeId = "product"
-    member_ids: list[str] = Field(default_factory=list)
+    member_ids: list[str] = Field(default_factory=list, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -62,14 +62,14 @@ class WorkspaceBase(CamelModel):
 
 
 class WorkspaceCreate(WorkspaceBase):
-    description: str = ""
+    description: str = Field(default="", max_length=2000)
 
 
 class WorkspaceUpdate(CamelModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
     theme_id: ThemeId | None = None
-    member_ids: list[str] | None = None
+    member_ids: list[str] | None = Field(default=None, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -77,8 +77,12 @@ class WorkspaceUpdate(CamelModel):
         return _strip_required(v, "Workspace name") if v is not None else None
 
 
-class WorkspaceResponse(WorkspaceBase):
+class WorkspaceResponse(CamelModel):
     id: str
+    name: str
+    description: str
+    theme_id: ThemeId = "product"
+    member_ids: list[str] = Field(default_factory=list)
     owner_id: str | None = None
     created_at: datetime
 
@@ -87,7 +91,7 @@ WorkspaceOut = WorkspaceResponse
 
 
 class WorkspaceMemberInviteRequest(CamelModel):
-    member_id: str = Field(..., min_length=1)
+    member_id: str = Field(..., min_length=1, max_length=64)
     role: WorkspaceMemberAssignRole = "Member"
 
 
@@ -108,13 +112,13 @@ class WorkspaceMemberResponse(CamelModel):
 
 # --- Projects ---
 class ProjectCreate(CamelModel):
-    workspace_id: str = Field(..., min_length=1)
+    workspace_id: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=160)
-    description: str = ""
+    description: str = Field(default="", max_length=2000)
     due_date: str | None = None
-    symbol: str = "fa-solid fa-folder-open"
+    symbol: str = Field(default="fa-solid fa-folder-open", min_length=1, max_length=80)
     variant: ProjectVariant = "green"
-    member_ids: list[str] = Field(default_factory=list)
+    member_ids: list[str] = Field(default_factory=list, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -128,13 +132,13 @@ class ProjectCreate(CamelModel):
 
 
 class ProjectUpdate(CamelModel):
-    workspace_id: str | None = Field(default=None, min_length=1)
+    workspace_id: str | None = Field(default=None, min_length=1, max_length=64)
     name: str | None = Field(default=None, min_length=1, max_length=160)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=2000)
     due_date: str | None = None
-    symbol: str | None = None
+    symbol: str | None = Field(default=None, min_length=1, max_length=80)
     variant: ProjectVariant | None = None
-    member_ids: list[str] | None = None
+    member_ids: list[str] | None = Field(default=None, max_length=500)
 
     @field_validator("name")
     @classmethod
@@ -163,7 +167,7 @@ ProjectOut = ProjectResponse
 
 
 class ProjectMemberInviteRequest(CamelModel):
-    member_id: str = Field(..., min_length=1)
+    member_id: str = Field(..., min_length=1, max_length=64)
     role: ProjectMemberAssignRole = "Member"
 
 
@@ -186,7 +190,7 @@ class ProjectMemberResponse(CamelModel):
 # --- Comments & Tasks ---
 class CommentCreate(CamelModel):
     text: str = Field(..., min_length=1, max_length=4000)
-    author_id: str | None = None
+    author_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("text")
     @classmethod
@@ -202,13 +206,13 @@ class CommentOut(CamelModel):
 
 
 class TaskCreate(CamelModel):
-    project_id: str = Field(..., min_length=1)
+    project_id: str = Field(..., min_length=1, max_length=64)
     title: str = Field(..., min_length=1, max_length=240)
-    description: str = ""
+    description: str = Field(default="", max_length=4000)
     status: TaskStatus = "todo"
     priority: TaskPriority = "medium"
     due_date: str | None = None
-    assignee_id: str | None = None
+    assignee_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("title")
     @classmethod
@@ -222,13 +226,13 @@ class TaskCreate(CamelModel):
 
 
 class TaskUpdate(CamelModel):
-    project_id: str | None = Field(default=None, min_length=1)
+    project_id: str | None = Field(default=None, min_length=1, max_length=64)
     title: str | None = Field(default=None, min_length=1, max_length=240)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=4000)
     status: TaskStatus | None = None
     priority: TaskPriority | None = None
     due_date: str | None = None
-    assignee_id: str | None = None
+    assignee_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("title")
     @classmethod
@@ -354,6 +358,11 @@ class SettingsUpdate(CamelModel):
     def validate_user_name(cls, v: str | None) -> str | None:
         return _strip_required(v, "Display name") if v is not None else None
 
+    @field_validator("user_role")
+    @classmethod
+    def validate_user_role(cls, v: str | None) -> str | None:
+        return _strip_required(v, "Title / Role") if v is not None else None
+
 
 # --- Authentication ---
 class RegisterRequest(CamelModel):
@@ -377,14 +386,6 @@ class RegisterRequest(CamelModel):
 class LoginRequest(CamelModel):
     email: EmailStr
     password: str = Field(..., min_length=1, max_length=128)
-
-
-class RefreshRequest(CamelModel):
-    refresh_token: str = Field(..., min_length=1)
-
-
-class LogoutRequest(CamelModel):
-    refresh_token: str = Field(..., min_length=1)
 
 
 class UserResponse(CamelModel):
@@ -442,7 +443,6 @@ class ResetPasswordRequest(CamelModel):
 
 class AuthResponse(CamelModel):
     access_token: str
-    refresh_token: str
     token_type: str = "bearer"
     expires_in: int
     user: UserResponse
