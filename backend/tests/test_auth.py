@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.security import create_access_token, hash_token
 from app.models import EmailVerificationToken, RefreshToken, User
 
@@ -515,5 +515,120 @@ def test_csrf_protection_on_refresh_and_logout(client):
     )
     assert limited_logout.status_code == 429
     assert "retry-after" in {k.lower() for k in limited_logout.headers.keys()}
+
+
+def test_require_email_verification_setting_defaults_and_optional_auto_login(
+    client, db_session_factory, monkeypatch
+):
+    # Default setting safely requires email verification.
+    assert Settings().require_email_verification is True
+
+    # 1. Default mode (REQUIRE_EMAIL_VERIFICATION=true): sends verification email and does not issue tokens.
+    unverified_email = "existing_unverified@orbitflow.com"
+    default_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "fullName": "Pending User",
+            "email": unverified_email,
+            "password": "PendingPassword123!",
+        },
+    )
+    assert default_reg.status_code == 201, default_reg.text
+    default_body = default_reg.json()
+    assert default_body["verificationRequired"] is True
+    assert default_body["user"]["isVerified"] is False
+    assert default_body["user"]["memberId"] is None
+    assert "accessToken" not in default_body
+    assert "refreshToken" not in default_body
+    assert "orbitflow_refresh_token" not in default_reg.cookies
+    assert any(
+        m.to.lower() == unverified_email
+        for m in client.app.state.email_provider.outbox
+    )
+
+    # 2. Explicitly disabled mode (REQUIRE_EMAIL_VERIFICATION=false):
+    #    auto-verifies new users, skips sending verification emails, creates session + HttpOnly cookie.
+    client.app.state.email_provider.outbox.clear()
+    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+    get_settings.cache_clear()
+    try:
+        assert get_settings().require_email_verification is False
+
+        instant_email = "instant_friend@orbitflow.com"
+        instant_reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "fullName": "Instant Friend",
+                "email": instant_email,
+                "password": "InstantPassword123!",
+            },
+        )
+        assert instant_reg.status_code == 201, instant_reg.text
+        data = instant_reg.json()
+
+        assert data["verificationRequired"] is False
+        assert data["tokenType"] == "bearer"
+        assert isinstance(data["accessToken"], str) and len(data["accessToken"]) > 20
+        assert "refreshToken" not in data
+        assert data["user"]["email"] == instant_email
+        assert data["user"]["fullName"] == "Instant Friend"
+        assert data["user"]["isVerified"] is True
+        assert data["user"]["verifiedAt"] is not None
+        assert data["user"]["memberId"] is not None
+
+        # No verification email was sent.
+        assert len(client.app.state.email_provider.outbox) == 0
+
+        # Refresh token is stored exclusively in an HttpOnly cookie.
+        set_cookie_header = instant_reg.headers.get("set-cookie", "").lower()
+        assert "orbitflow_refresh_token=" in set_cookie_header
+        assert "httponly" in set_cookie_header
+        assert client.cookies.get("orbitflow_refresh_token")
+
+        # Existing unverified user created prior to disabling remains unaffected and unverified.
+        with db_session_factory() as db:
+            pending_user = (
+                db.query(User).filter(User.email == unverified_email).one()
+            )
+            assert pending_user.is_verified is False
+        pending_login = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": unverified_email,
+                "password": "PendingPassword123!",
+            },
+        )
+        assert pending_login.status_code == 403
+
+        # Newly auto-verified user can immediately access protected APIs with the returned access token.
+        headers = {"Authorization": f"Bearer {data['accessToken']}"}
+        me_res = client.get("/api/v1/auth/me", headers=headers)
+        assert me_res.status_code == 200
+        assert me_res.json()["email"] == instant_email
+        assert client.get("/api/v1/workspaces", headers=headers).status_code == 200
+
+        # Session refresh, logout, and subsequent login continue working normally.
+        refresh_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
+        assert refresh_res.status_code == 200
+        assert "refreshToken" not in refresh_res.json()
+        assert refresh_res.json()["accessToken"]
+
+        logout_res = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
+        assert logout_res.status_code == 200
+
+        login_res = client.post(
+            "/api/v1/auth/login",
+            json={
+                "email": instant_email,
+                "password": "InstantPassword123!",
+            },
+        )
+        assert login_res.status_code == 200
+        assert login_res.json()["user"]["isVerified"] is True
+        assert "refreshToken" not in login_res.json()
+    finally:
+        monkeypatch.delenv("REQUIRE_EMAIL_VERIFICATION", raising=False)
+        get_settings.cache_clear()
+
 
 

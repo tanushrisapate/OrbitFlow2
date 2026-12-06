@@ -214,13 +214,18 @@ export const orbitApi = {
     request('/health', { ...options, signal, skipAuth: true, retryOn401: false }),
 
   // --- Auth ---
-  register: (payload) =>
-    request('/auth/register', {
+  register: async (payload) => {
+    const data = await request('/auth/register', {
       method: 'POST',
       body: payload,
       skipAuth: true,
       retryOn401: false,
-    }),
+    })
+    if (data?.verificationRequired === false && data?.accessToken) {
+      setAccessToken(data.accessToken)
+    }
+    return data
+  },
 
   verifyEmail: (token) =>
     request('/auth/verify-email', {

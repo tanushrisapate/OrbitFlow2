@@ -39,6 +39,7 @@ from app.schemas import (
     MessageResponse,
     RegisterRequest,
     RegisterResponse,
+    RegisterSessionResponse,
     ResendVerificationRequest,
     ResetPasswordRequest,
     UserResponse,
@@ -135,10 +136,77 @@ class AuthService:
             expires_hours=settings.email_verification_expire_hours,
         )
 
-    def register(self, payload: RegisterRequest) -> RegisterResponse:
+    def _link_or_create_member_for_user(
+        self,
+        user: User,
+        activity_message: str,
+    ) -> None:
+        if user.member_id is not None:
+            return
+        member = self.member_repo.get_by_email(user.email)
+        if member is None:
+            member = Member(
+                id=make_id("m"),
+                name=user.full_name,
+                initials=get_initials(user.full_name),
+                email=user.email,
+                role="Member",
+                palette_index=self.member_repo.count() % 6,
+            )
+            self.member_repo.add(member)
+            self.user_repo.db.flush()
+            self.activity_service.record_activity(
+                activity_type="member",
+                actor_id=member.id,
+                message=f"{activity_message} as {member.role}",
+                detail=member.email,
+            )
+        else:
+            existing_owner = self.user_repo.get_by_member_id(member.id)
+            if existing_owner is not None and existing_owner.id != user.id:
+                raise ConflictError(
+                    "This email is already associated with another verified account."
+                )
+        user.member_id = member.id
+
+    def register(
+        self,
+        payload: RegisterRequest,
+    ) -> tuple[RegisterResponse | RegisterSessionResponse, str | None]:
         clean_email = str(payload.email).strip().lower()
         if self.user_repo.get_by_email(clean_email) is not None:
             raise ConflictError("An account with this email already exists.")
+
+        settings = get_settings()
+        if not settings.require_email_verification:
+            now = datetime.now(timezone.utc)
+            user = User(
+                id=make_id("usr"),
+                email=clean_email,
+                full_name=payload.full_name,
+                password_hash=hash_password(payload.password),
+                is_active=True,
+                is_verified=True,
+                verified_at=now,
+                member_id=None,
+            )
+            self.user_repo.add(user)
+            self.user_repo.db.flush()
+            self._link_or_create_member_for_user(user, "registered")
+            self.user_repo.db.flush()
+            auth_response, raw_refresh = self._issue_tokens(user)
+            return (
+                RegisterSessionResponse(
+                    detail="Registration successful. You are now signed in.",
+                    email=user.email,
+                    verification_required=False,
+                    access_token=auth_response.access_token,
+                    token_type=auth_response.token_type,
+                    expires_in=auth_response.expires_in,
+                    user=auth_response.user,
+                ),
+                raw_refresh,
+            )
 
         user = User(
             id=make_id("usr"),
@@ -161,11 +229,14 @@ class AuthService:
 
         self.user_repo.commit()
         self.user_repo.refresh(user)
-        return RegisterResponse(
-            detail="Registration successful. Please verify your email address before signing in.",
-            email=user.email,
-            verification_required=True,
-            user=UserResponse.model_validate(user),
+        return (
+            RegisterResponse(
+                detail="Registration successful. Please verify your email address before signing in.",
+                email=user.email,
+                verification_required=True,
+                user=UserResponse.model_validate(user),
+            ),
+            None,
         )
 
     def verify_email(self, payload: VerifyEmailRequest) -> MessageResponse:
@@ -194,32 +265,7 @@ class AuthService:
             user.is_verified = True
             user.verified_at = now
 
-        if user.member_id is None:
-            member = self.member_repo.get_by_email(user.email)
-            if member is None:
-                member = Member(
-                    id=make_id("m"),
-                    name=user.full_name,
-                    initials=get_initials(user.full_name),
-                    email=user.email,
-                    role="Member",
-                    palette_index=self.member_repo.count() % 6,
-                )
-                self.member_repo.add(member)
-                self.user_repo.db.flush()
-                self.activity_service.record_activity(
-                    activity_type="member",
-                    actor_id=member.id,
-                    message=f"registered and verified email as {member.role}",
-                    detail=member.email,
-                )
-            else:
-                existing_owner = self.user_repo.get_by_member_id(member.id)
-                if existing_owner is not None and existing_owner.id != user.id:
-                    raise ConflictError(
-                        "This email is already associated with another verified account."
-                    )
-            user.member_id = member.id
+        self._link_or_create_member_for_user(user, "registered and verified email")
 
         self.user_repo.commit()
         return MessageResponse(detail="Email verified successfully. You can now sign in.")

@@ -393,10 +393,15 @@ export function OrbitProvider({ children }) {
   const registerUser = useCallback(
     async ({ fullName, email, password }) => {
       const data = await orbitApi.register({ fullName, email, password })
+      if (data?.verificationRequired === false && data?.accessToken && data?.user) {
+        await hydrateAuthenticatedSession(data.user)
+        pushToast(`Welcome to Orbit Flow, ${data.user.fullName}`)
+        return data
+      }
       pushToast(data.detail || 'Verification email sent', 'info')
       return data
     },
-    [pushToast],
+    [hydrateAuthenticatedSession, pushToast],
   )
 
   const verifyEmailToken = useCallback(

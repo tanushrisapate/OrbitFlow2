@@ -556,4 +556,43 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page.getByRole('heading', { name: 'Analytics' })).toHaveCount(0)
     await page.unroute(`${API_URL}/auth/refresh`)
   })
+
+  test('registration auto-authenticates and redirects to dashboard when email verification is disabled', async ({
+    page,
+    request,
+  }) => {
+    const email = uniqueEmail('e2e_instant_reg')
+    const password = 'StrongPassword123!'
+    const auth = await registerVerifyAndLoginApi(request, 'Instant Tester', email, password)
+
+    await page.route(`${API_URL}/auth/register`, (route) => {
+      if (route.request().method() !== 'POST') {
+        return route.continue()
+      }
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          detail: 'Registration successful. You are now signed in.',
+          email,
+          verificationRequired: false,
+          accessToken: auth.accessToken,
+          tokenType: 'bearer',
+          expiresIn: auth.expiresIn,
+          user: auth.user,
+        }),
+      })
+    })
+
+    await page.goto('/register', { waitUntil: 'domcontentloaded' })
+    await page.locator('#auth-fullname').fill('Instant Tester')
+    await page.locator('#auth-email').fill(email)
+    await page.locator('#auth-password').fill(password)
+    await page.locator('form button[type="submit"]').click()
+
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Check your email' })).toHaveCount(0)
+    await page.unroute(`${API_URL}/auth/register`)
+  })
 })

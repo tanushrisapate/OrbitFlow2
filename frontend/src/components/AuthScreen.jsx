@@ -77,12 +77,17 @@ export default function AuthScreen({ initialMode = 'login' }) {
           email: cleanEmail,
           password,
         })
-        setPendingVerificationEmail(reg?.email || cleanEmail)
-        setPendingMessage(
-          reg?.detail ||
-            'Account created! Please check your email and click the verification link before signing in.',
-        )
-        setPassword('')
+        if (reg?.verificationRequired === false && reg?.accessToken) {
+          const redirectTo = getSafeRedirectPath(location.state?.from, '/dashboard')
+          navigate(redirectTo, { replace: true })
+        } else {
+          setPendingVerificationEmail(reg?.email || cleanEmail)
+          setPendingMessage(
+            reg?.detail ||
+              'Account created! Please check your email and click the verification link before signing in.',
+          )
+          setPassword('')
+        }
       } else {
         await loginUser({
           email: cleanEmail,

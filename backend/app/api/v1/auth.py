@@ -16,6 +16,7 @@ from app.schemas import (
     MessageResponse,
     RegisterRequest,
     RegisterResponse,
+    RegisterSessionResponse,
     ResendVerificationRequest,
     ResetPasswordRequest,
     UserResponse,
@@ -60,15 +61,19 @@ def _extract_refresh_token(request: Request) -> str:
 
 @router.post(
     "/register",
-    response_model=RegisterResponse,
+    response_model=RegisterResponse | RegisterSessionResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit_auth("register"))],
 )
 def register(
     payload: RegisterRequest,
+    response: Response,
     service: AuthService = Depends(get_auth_service),
-) -> RegisterResponse:
-    return service.register(payload)
+) -> RegisterResponse | RegisterSessionResponse:
+    result, raw_refresh = service.register(payload)
+    if raw_refresh is not None:
+        _set_refresh_cookie(response, raw_refresh)
+    return result
 
 
 @router.post(

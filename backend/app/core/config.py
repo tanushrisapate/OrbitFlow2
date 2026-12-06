@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     auth_rate_limit_window_seconds: int = 60
     trust_proxy_headers: bool = False
     frontend_base_url: str = "http://localhost:5173"
+    require_email_verification: bool = True
     email_verification_expire_hours: int = 24
     password_reset_expire_minutes: int = 20
     email_provider: Literal["local", "memory", "resend"] = "local"

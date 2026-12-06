@@ -407,6 +407,13 @@ class RegisterResponse(CamelModel):
     user: UserResponse
 
 
+class RegisterSessionResponse(RegisterResponse):
+    verification_required: bool = False
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
 class VerifyEmailRequest(CamelModel):
     token: str = Field(..., min_length=1, max_length=512)
 
