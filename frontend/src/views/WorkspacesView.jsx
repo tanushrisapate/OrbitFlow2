@@ -12,7 +12,7 @@ export default function WorkspacesView() {
     canManageWorkspace,
     canDeleteWorkspace,
     refreshWorkspaceMembers,
-    inviteWorkspaceMember,
+    sendWorkspaceEmailInvitation,
     updateWorkspaceMemberRole,
     removeWorkspaceMember,
     addWorkspace,
@@ -26,8 +26,7 @@ export default function WorkspacesView() {
   const [openMenuId, setOpenMenuId] = useState(null)
   const [modalMode, setModalMode] = useState(null) // null | { type: 'create' } | { type: 'edit', workspace }
   const [membersModalWsId, setMembersModalWsId] = useState(null)
-  const [inviteMemberId, setInviteMemberId] = useState('')
-  const [inviteRole, setInviteRole] = useState('Member')
+  const [inviteEmail, setInviteEmail] = useState('')
   const [memberActionBusy, setMemberActionBusy] = useState(false)
   const [confirmDeleteWs, setConfirmDeleteWs] = useState(null)
 
@@ -96,11 +95,6 @@ export default function WorkspacesView() {
       }))
   }, [memberMap, membersModalWs, state.workspaceMembersByWsId])
 
-  const invitableMembers = useMemo(() => {
-    const existingIds = new Set(activeRoster.map((m) => m.memberId))
-    return state.members.filter((m) => !existingIds.has(m.id))
-  }, [activeRoster, state.members])
-
   const getWorkspaceCounts = (wsId) => {
     const wsProjects = state.projects.filter((p) => p.workspaceId === wsId)
     const wsProjectIds = new Set(wsProjects.map((p) => p.id))
@@ -133,8 +127,7 @@ export default function WorkspacesView() {
 
   const openMembersModal = (ws) => {
     setOpenMenuId(null)
-    setInviteMemberId('')
-    setInviteRole('Member')
+    setInviteEmail('')
     setMembersModalWsId(ws.id)
     refreshWorkspaceMembers(ws.id)
   }
@@ -185,17 +178,17 @@ export default function WorkspacesView() {
     }
   }
 
-  const handleInviteSubmit = async (e) => {
+  const handleEmailInviteSubmit = async (e) => {
     e.preventDefault()
-    if (!membersModalWs || !inviteMemberId) return
+    const cleanEmail = inviteEmail.trim()
+    if (!membersModalWs || !cleanEmail) return
     setMemberActionBusy(true)
     try {
-      await inviteWorkspaceMember(membersModalWs.id, {
-        memberId: inviteMemberId,
-        role: inviteRole,
+      await sendWorkspaceEmailInvitation(membersModalWs.id, {
+        email: cleanEmail,
+        role: 'Member',
       })
-      setInviteMemberId('')
-      setInviteRole('Member')
+      setInviteEmail('')
     } catch {
       // toast already handled in context
     } finally {
@@ -447,28 +440,34 @@ export default function WorkspacesView() {
 
             <div className="form-group">
               <label>Members</label>
-              <div className="chip-picker">
-                {state.members.map((m) => {
-                  const isOwnerChip =
-                    (modalMode.type === 'edit' && modalMode.workspace.ownerId === m.id) ||
-                    (modalMode.type === 'create' && currentUserMember?.id === m.id)
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      disabled={isOwnerChip}
-                      className={`picker-chip ${selectedMemberIds.includes(m.id) ? 'selected' : ''}`}
-                      onClick={() => toggleMember(m.id)}
-                      title={isOwnerChip ? 'Workspace owner cannot be removed' : m.name}
-                    >
-                      <span>
-                        {m.name}
-                        {isOwnerChip ? ' (Owner)' : ''}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
+              {modalMode.type === 'create' ? (
+                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
+                  You will be added as the workspace Owner. Invite teammates by email after creating the workspace.
+                </p>
+              ) : (
+                <div className="chip-picker">
+                  {state.members
+                    .filter((m) => modalMode.workspace.memberIds?.includes(m.id))
+                    .map((m) => {
+                      const isOwnerChip = modalMode.workspace.ownerId === m.id
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          disabled={isOwnerChip}
+                          className={`picker-chip ${selectedMemberIds.includes(m.id) ? 'selected' : ''}`}
+                          onClick={() => toggleMember(m.id)}
+                          title={isOwnerChip ? 'Workspace owner cannot be removed' : m.name}
+                        >
+                          <span>
+                            {m.name}
+                            {isOwnerChip ? ' (Owner)' : ''}
+                          </span>
+                        </button>
+                      )
+                    })}
+                </div>
+              )}
             </div>
 
             <div className="modal-footer">
@@ -562,60 +561,38 @@ export default function WorkspacesView() {
           </div>
 
           {canManageModalWs && (
-            <form onSubmit={handleInviteSubmit} style={{ marginTop: 12 }}>
-              <div className="form-row-2">
+            <>
+              <form onSubmit={handleEmailInviteSubmit} style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-color, #e3e8e4)' }}>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="ws-invite-member">Add Existing Collaborator</label>
-                  <select
-                    id="ws-invite-member"
-                    className="form-select"
-                    value={inviteMemberId}
-                    disabled={invitableMembers.length === 0 || memberActionBusy}
-                    onChange={(e) => setInviteMemberId(e.target.value)}
-                  >
-                    <option value="">
-                      {invitableMembers.length === 0
-                        ? 'All known members are already in this workspace'
-                        : 'Select a collaborator...'}
-                    </option>
-                    {invitableMembers.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.name} ({m.email})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="ws-invite-role">Workspace Role</label>
-                  <select
-                    id="ws-invite-role"
-                    className="form-select"
-                    value={inviteRole}
+                  <label htmlFor="ws-invite-email">Invite by Email (joins as Member)</label>
+                  <input
+                    id="ws-invite-email"
+                    type="email"
+                    className="form-input"
+                    placeholder="teammate@example.com"
+                    value={inviteEmail}
                     disabled={memberActionBusy}
-                    onChange={(e) => setInviteRole(e.target.value)}
-                  >
-                    <option value="Member">Member</option>
-                    <option value="Admin">Admin</option>
-                  </select>
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                  />
                 </div>
-              </div>
-              <div className="modal-footer" style={{ marginTop: 14 }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setMembersModalWsId(null)}
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary"
-                  disabled={!inviteMemberId || memberActionBusy}
-                >
-                  <i className="fa-solid fa-user-plus"></i> Add to Workspace
-                </button>
-              </div>
-            </form>
+                <div className="modal-footer" style={{ marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setMembersModalWsId(null)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn-primary"
+                    disabled={!inviteEmail.trim() || memberActionBusy}
+                  >
+                    <i className="fa-regular fa-paper-plane"></i> Send Invitation
+                  </button>
+                </div>
+              </form>
+            </>
           )}
           {!canManageModalWs && (
             <div className="modal-footer">

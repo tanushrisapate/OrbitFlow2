@@ -149,13 +149,20 @@ def test_task_comments_crud_and_validation(authed_client):
         client.post("/api/v1/tasks/task-missing/comments", json={"text": "Hi"}).status_code == 404
     )
 
-    # Create comment
+    # Spoofing another member's authorId is rejected -> 403
+    spoofed = client.post(
+        "/api/v1/tasks/task-1/comments",
+        json={"text": "Spoofed comment attempt", "authorId": "m-rs"},
+    )
+    assert spoofed.status_code == 403
+
+    # Create comment derives authorId exclusively from the authenticated actor (m-ts)
     created = client.post(
         "/api/v1/tasks/task-1/comments",
-        json={"text": "Verified comment endpoint", "authorId": "m-rs"},
+        json={"text": "Verified comment endpoint"},
     )
     assert created.status_code == 201
-    assert created.json()["authorId"] == "m-rs"
+    assert created.json()["authorId"] == "m-ts"
 
     updated_list = client.get("/api/v1/tasks/task-1/comments").json()
     assert len(updated_list) == 2

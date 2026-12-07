@@ -11,22 +11,29 @@ function uniqueEmail(prefix) {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}@example.com`
 }
 
-async function readLatestTokenForEmail(email, timeoutMs = 10_000) {
+async function readLatestTokenForEmail(email, options = {}) {
+  const { pathFragment = '', timeoutMs = 10_000 } =
+    typeof options === 'number' ? { timeoutMs: options } : options
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     if (fs.existsSync(DEV_EMAIL_DIR)) {
-      const files = fs
+      const entries = fs
         .readdirSync(DEV_EMAIL_DIR)
         .filter((f) => f.endsWith('.json'))
-        .sort()
-        .reverse()
-      for (const file of files) {
-        const raw = fs.readFileSync(path.join(DEV_EMAIL_DIR, file), 'utf-8')
-        const parsed = JSON.parse(raw)
-        if (parsed.to?.toLowerCase() === email.toLowerCase()) {
-          const match = parsed.textBody?.match(/token=([A-Za-z0-9_-]+)/)
-          if (match) return match[1]
-        }
+        .map((f) => {
+          try {
+            return JSON.parse(fs.readFileSync(path.join(DEV_EMAIL_DIR, f), 'utf-8'))
+          } catch {
+            return null
+          }
+        })
+        .filter(Boolean)
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      for (const parsed of entries) {
+        if (parsed.to?.toLowerCase() !== email.toLowerCase()) continue
+        if (pathFragment && !parsed.textBody?.includes(pathFragment)) continue
+        const match = parsed.textBody?.match(/token=([A-Za-z0-9_-]+)/)
+        if (match) return match[1]
       }
     }
     await new Promise((r) => setTimeout(r, 200))
@@ -180,10 +187,19 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
       data: { name: 'RBAC Space', description: 'Per-project roles' },
     })
     const wsId = (await wsRes.json()).id
-    await request.post(`${API_URL}/workspaces/${wsId}/members`, {
+    const wsInvRes = await request.post(`${API_URL}/workspaces/${wsId}/invitations`, {
       headers: ownerHeaders,
-      data: { memberId: rahulId, role: 'Member' },
+      data: { email: rahulEmail, role: 'Member' },
     })
+    expect(wsInvRes.status()).toBe(202)
+    const wsInvToken = await readLatestTokenForEmail(rahulEmail, {
+      pathFragment: '/accept-invite?token=',
+    })
+    const wsAcceptRes = await request.post(`${API_URL}/workspaces/invitations/accept`, {
+      headers: { Authorization: `Bearer ${rahulAuth.accessToken}` },
+      data: { token: wsInvToken },
+    })
+    expect(wsAcceptRes.status()).toBe(200)
 
     const projARes = await request.post(`${API_URL}/projects`, {
       headers: ownerHeaders,
@@ -252,7 +268,10 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     })
     await page.getByRole('button', { name: /new task/i }).first().click()
     await page.locator('#task-title').fill('Offline Failure Resilience Task')
-    await page.getByRole('button', { name: 'Add Task' }).click()
+    await page
+      .getByRole('dialog', { name: 'Create New Task' })
+      .getByRole('button', { name: 'Add Task', exact: true })
+      .click()
     await expect(page.locator('.api-error-banner')).toBeVisible()
     await expect(page.locator('#task-title')).toBeVisible()
     await page.unroute(`${API_URL}/tasks`)
@@ -628,6 +647,62 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
       }
 
       authorizedBootstrapPaths.push(apiPath)
+      if (apiPath === '/workspaces') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            {
+              id: 'ws_e2e_a',
+              ownerId: 'usr_e2e_instant',
+              name: 'Alpha Space',
+              description: '',
+              themeId: 'product',
+              memberIds: ['m_e2e_instant'],
+              createdAt: nowIso,
+            },
+            {
+              id: 'ws_e2e_b',
+              ownerId: 'usr_e2e_instant',
+              name: 'Beta Space',
+              description: '',
+              themeId: 'ai',
+              memberIds: ['m_e2e_instant'],
+              createdAt: nowIso,
+            },
+          ]),
+        })
+      }
+      if (apiPath === '/activities') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify([
+            {
+              id: 'act_e2e_a',
+              type: 'create',
+              actorId: 'm_e2e_instant',
+              workspaceId: 'ws_e2e_a',
+              projectId: null,
+              taskId: null,
+              message: 'created a new workspace',
+              detail: 'Alpha Space Event',
+              createdAt: nowIso,
+            },
+            {
+              id: 'act_e2e_b',
+              type: 'create',
+              actorId: 'm_e2e_instant',
+              workspaceId: 'ws_e2e_b',
+              projectId: null,
+              taskId: null,
+              message: 'created a new workspace',
+              detail: 'Beta Space Event',
+              createdAt: nowIso,
+            },
+          ]),
+        })
+      }
       if (apiPath === '/settings') {
         return route.fulfill({
           status: 200,
@@ -658,6 +733,14 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page).toHaveURL(/\/dashboard$/)
     await expect(page.getByRole('heading', { name: 'Dashboard' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Check your email' })).toHaveCount(0)
+    await expect(page.getByText('Alpha Space Event')).toBeVisible()
+    await expect(page.getByText('Beta Space Event')).toBeVisible()
+
+    // Dashboard Recent Activity must filter by selected workspace
+    await page.getByLabel('Filter dashboard by workspace').selectOption('ws_e2e_a')
+    await expect(page.getByText('Alpha Space Event')).toBeVisible()
+    await expect(page.getByText('Beta Space Event')).toHaveCount(0)
+
     expect(loginRequested).toBe(false)
     expect(verifyRequested).toBe(false)
     expect(authorizedBootstrapPaths).toEqual(

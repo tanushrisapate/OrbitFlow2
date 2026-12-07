@@ -332,26 +332,55 @@ def test_user_multi_workspace_membership_and_member_deletion_isolation(
     reg = _register_verify_login(client, "Elena Roy", "elena@orbitflow.com", "ElenaPassword123!")
     member_id = reg["user"]["memberId"]
 
-    # User's member profile can belong to multiple workspaces
+    # User's member profile can join multiple workspaces via consent-based invitations
     for ws_id in ("ws-product", "ws-ai"):
-        ws = client.get(f"/api/v1/workspaces/{ws_id}", headers=owner_h).json()
-        updated = client.patch(
-            f"/api/v1/workspaces/{ws_id}",
-            json={"memberIds": [*ws["memberIds"], member_id]},
+        inv_res = client.post(
+            f"/api/v1/workspaces/{ws_id}/invitations",
+            json={"email": "elena@orbitflow.com", "role": "Member"},
             headers=owner_h,
         )
-        assert updated.status_code == 200
-        assert member_id in updated.json()["memberIds"]
+        assert inv_res.status_code == 202
+        inv_token = _extract_token(client, "elena@orbitflow.com")
+        acc_res = client.post(
+            "/api/v1/workspaces/invitations/accept",
+            json={"token": inv_token},
+            headers={"Authorization": f"Bearer {reg['accessToken']}"},
+        )
+        assert acc_res.status_code == 200
+        ws = client.get(f"/api/v1/workspaces/{ws_id}", headers=owner_h).json()
+        assert member_id in ws["memberIds"]
 
-    # Deleting the Member sets User.member_id to NULL without deleting User identity
-    assert client.delete(f"/api/v1/members/{member_id}", headers=owner_h).status_code == 204
+    # Workspace admin cannot globally delete a User-linked Member account -> 403
+    assert client.delete(f"/api/v1/members/{member_id}", headers=owner_h).status_code == 403
+
+    # Removing Elena from one workspace keeps her global User/Member profile and other workspace intact
+    assert (
+        client.delete(
+            f"/api/v1/workspaces/ws-product/members/{member_id}", headers=owner_h
+        ).status_code
+        == 204
+    )
+    assert client.get("/api/v1/workspaces/ws-product", headers={"Authorization": f"Bearer {reg['accessToken']}"}).status_code == 403
+    assert client.get("/api/v1/workspaces/ws-ai", headers={"Authorization": f"Bearer {reg['accessToken']}"}).status_code == 200
+    me_linked = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {reg['accessToken']}"},
+    )
+    assert me_linked.status_code == 200
+    assert me_linked.json()["memberId"] == member_id
+
+    # If User.member_id is unlinked in DB, user cannot access workspace resources -> 403
+    with db_session_factory() as db:
+        user = db.get(User, reg["user"]["id"])
+        user.member_id = None
+        db.commit()
+
     me = client.get(
         "/api/v1/auth/me",
         headers={"Authorization": f"Bearer {reg['accessToken']}"},
     )
     assert me.status_code == 200
     assert me.json()["memberId"] is None
-    # Unlinked User identity cannot access workspace resources -> 403
     assert (
         client.get(
             "/api/v1/workspaces",

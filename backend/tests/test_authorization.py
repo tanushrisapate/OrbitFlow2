@@ -1,3 +1,6 @@
+from tests.conftest import extract_latest_email_token
+
+
 def test_unauthenticated_requests_return_401(client):
     # Health endpoints remain public
     assert client.get("/health").status_code == 200
@@ -132,7 +135,8 @@ def test_workspace_ownership_and_role_matrix(client, auth_headers_factory):
         == 400
     )
 
-    # Admin can remove non-owner and invite back
+    # Admin can remove non-owner; direct re-addition without consent is rejected (403);
+    # re-joining requires email invitation + user consent and grants Member role only
     assert (
         client.delete(
             "/api/v1/workspaces/ws-product/members/m-ap",
@@ -140,23 +144,60 @@ def test_workspace_ownership_and_role_matrix(client, auth_headers_factory):
         ).status_code
         == 204
     )
-    reinvited = client.post(
+    direct_readd = client.post(
         "/api/v1/workspaces/ws-product/members",
         json={"memberId": "m-ap", "role": "Member"},
         headers=owner_h,
     )
-    assert reinvited.status_code == 201
-    assert reinvited.json()["role"] == "Member"
+    assert direct_readd.status_code == 403
+
+    ap_h = auth_headers_factory("aditya@orbitflow.com", "Aditya Patil")
+    inv_ap = client.post(
+        "/api/v1/workspaces/ws-product/invitations",
+        json={"email": "aditya@orbitflow.com", "role": "Member"},
+        headers=owner_h,
+    )
+    assert inv_ap.status_code == 202
+    ap_token = extract_latest_email_token(client, "aditya@orbitflow.com")
+    rejoined = client.post(
+        "/api/v1/workspaces/invitations/accept",
+        json={"token": ap_token},
+        headers=ap_h,
+    )
+    assert rejoined.status_code == 200
+    assert rejoined.json()["role"] == "Member"
 
     # Delete workspace: Owner ONLY (Admin and Member get 403)
     temp_ws = client.post(
         "/api/v1/workspaces",
-        json={"name": "Role Delete Test WS", "memberIds": ["m-nk", "m-aa"]},
+        json={"name": "Role Delete Test WS"},
         headers=owner_h,
     )
     assert temp_ws.status_code == 201
     temp_ws_id = temp_ws.json()["id"]
     assert temp_ws.json()["ownerId"] == "m-ts"
+
+    for invitee_email, invitee_headers in (
+        ("neha@orbitflow.com", admin_h),
+        ("aarav@orbitflow.com", member_h),
+    ):
+        assert (
+            client.post(
+                f"/api/v1/workspaces/{temp_ws_id}/invitations",
+                json={"email": invitee_email, "role": "Member"},
+                headers=owner_h,
+            ).status_code
+            == 202
+        )
+        tok = extract_latest_email_token(client, invitee_email)
+        assert (
+            client.post(
+                "/api/v1/workspaces/invitations/accept",
+                json={"token": tok},
+                headers=invitee_headers,
+            ).status_code
+            == 200
+        )
 
     # Assign m-nk Admin inside temp_ws
     assert (
@@ -387,13 +428,31 @@ def test_project_level_rbac_independent_roles_and_viewer_isolation(
     outsider_me = client.get("/api/v1/auth/me", headers=outsider_h).json()
     outsider_id = outsider_me["memberId"]
 
-    # Owner creates a workspace and invites Rahul as a workspace Member
+    # Owner creates a workspace and invites Rahul via consent-based invitation
     ws = client.post(
         "/api/v1/workspaces",
-        json={"name": "Multi-Project Workspace", "memberIds": [rahul_id]},
+        json={"name": "Multi-Project Workspace"},
         headers=owner_h,
     ).json()
     ws_id = ws["id"]
+    from tests.conftest import extract_latest_email_token
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws_id}/invitations",
+            json={"email": "rahul@orbitflow.com", "role": "Member"},
+            headers=owner_h,
+        ).status_code
+        == 202
+    )
+    rahul_inv_token = extract_latest_email_token(client, "rahul@orbitflow.com")
+    assert (
+        client.post(
+            "/api/v1/workspaces/invitations/accept",
+            json={"token": rahul_inv_token},
+            headers=rahul_h,
+        ).status_code
+        == 200
+    )
 
     # Owner creates 4 projects in the same workspace
     proj_a = client.post(

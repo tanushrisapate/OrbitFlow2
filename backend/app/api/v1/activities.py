@@ -12,6 +12,7 @@ router = APIRouter(prefix="/activities", tags=["Activities"])
 def list_activities(
     response: Response,
     project_id: str | None = Query(default=None, alias="projectId"),
+    workspace_id: str | None = Query(default=None, alias="workspaceId"),
     activity_type: str | None = Query(default=None, alias="type"),
     q: str | None = Query(default=None),
     limit: int | None = Query(default=None, ge=1, le=200),
@@ -22,6 +23,7 @@ def list_activities(
     if hasattr(service, "list_activities_paginated"):
         items, total = service.list_activities_paginated(
             project_id=project_id,
+            workspace_id=workspace_id,
             activity_type=activity_type,
             q=q,
             actor_member_id=actor_member_id,
@@ -31,6 +33,7 @@ def list_activities(
     else:
         items = service.list_activities(
             project_id=project_id,
+            workspace_id=workspace_id,
             activity_type=activity_type,
             q=q,
             actor_member_id=actor_member_id,

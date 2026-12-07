@@ -12,6 +12,7 @@ from app.models.entities import (
     User,
     UserSettings,
     Workspace,
+    WorkspaceInvitation,
     WorkspaceMember,
 )
 
@@ -29,5 +30,6 @@ __all__ = [
     "User",
     "UserSettings",
     "Workspace",
+    "WorkspaceInvitation",
     "WorkspaceMember",
 ]

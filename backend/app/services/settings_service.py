@@ -4,7 +4,7 @@ from app.models import Member, UserSettings
 from app.repositories import MemberRepository, SettingsRepository, UserRepository
 from app.schemas import SettingsUpdate
 from app.seed import DEFAULT_OWNER_ID, get_initials
-from app.services.authorization_service import AuthorizationService
+from app.services.authorization_service import AuthorizationService, require_actor_authz
 
 
 class SettingsService:
@@ -30,7 +30,9 @@ class SettingsService:
         self, *, actor_member_id: str | None = None
     ) -> UserSettings:
         """Return the authenticated member's settings, creating defaults on first access."""
-        member_id = actor_member_id or DEFAULT_OWNER_ID
+        member_id, _ = require_actor_authz(
+            actor_member_id, self.authz, action="access settings"
+        )
         record = self.settings_repo.get_by_member_id(member_id)
         if record is not None:
             return record
@@ -57,7 +59,9 @@ class SettingsService:
         self, payload: SettingsUpdate, *, actor_member_id: str | None = None
     ) -> UserSettings:
         """Update only the authenticated member's settings and linked profile."""
-        member_id = actor_member_id or DEFAULT_OWNER_ID
+        member_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="update settings"
+        )
         record = self.get_or_create_settings(actor_member_id=member_id)
 
         if payload.user_email is not None:
@@ -66,11 +70,14 @@ class SettingsService:
                 clean_email, exclude_member_id=member_id
             )
             if existing_member is not None:
+                visible_ids = authz.get_accessible_member_ids(member_id)
+                if existing_member.id not in visible_ids:
+                    raise BadRequestError("Unable to update email address.")
                 raise BadRequestError("A team member with this email already exists.")
             if self.user_repo is not None:
                 existing_user = self.user_repo.get_by_email(clean_email)
                 if existing_user is not None and existing_user.member_id != member_id:
-                    raise BadRequestError("An account with this email already exists.")
+                    raise BadRequestError("Unable to update email address.")
             record.user_email = clean_email
 
         if payload.user_name is not None:
@@ -104,8 +111,9 @@ class SettingsService:
         """Reset only the calling owner's demo data (development-only)."""
         if not get_settings().is_development:
             raise NotFoundError("Demo reset is only available in development.")
-        target_member_id = actor_member_id or DEFAULT_OWNER_ID
-        if self.authz is not None:
-            self.authz.require_demo_reset_access(target_member_id)
+        target_member_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="reset demo data"
+        )
+        authz.require_demo_reset_access(target_member_id)
         self.settings_repo.reset_demo_for_member(target_member_id)
         return self.get_or_create_settings(actor_member_id=target_member_id)

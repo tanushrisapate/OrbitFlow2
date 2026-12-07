@@ -113,14 +113,32 @@ def get_activity_service(
     return ActivityService(activity_repo, member_repo, notification_repo, authz)
 
 
+def get_email_service(request: Request) -> EmailService:
+    provider = getattr(request.app.state, "email_provider", None)
+    if provider is None:
+        provider = build_email_provider(get_settings())
+        request.app.state.email_provider = provider
+    return EmailService(provider)
+
+
 def get_workspace_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     project_repo: ProjectRepository = Depends(get_project_repository),
     activity_service: ActivityService = Depends(get_activity_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     member_repo: MemberRepository = Depends(get_member_repository),
+    task_repo: TaskRepository = Depends(get_task_repository),
+    email_service: EmailService = Depends(get_email_service),
 ) -> WorkspaceService:
-    return WorkspaceService(workspace_repo, project_repo, activity_service, authz, member_repo)
+    return WorkspaceService(
+        workspace_repo,
+        project_repo,
+        activity_service,
+        authz,
+        member_repo,
+        task_repo,
+        email_service,
+    )
 
 
 def get_project_service(
@@ -129,8 +147,16 @@ def get_project_service(
     activity_service: ActivityService = Depends(get_activity_service),
     authz: AuthorizationService = Depends(get_authorization_service),
     member_repo: MemberRepository = Depends(get_member_repository),
+    task_repo: TaskRepository = Depends(get_task_repository),
 ) -> ProjectService:
-    return ProjectService(project_repo, workspace_repo, activity_service, authz, member_repo)
+    return ProjectService(
+        project_repo,
+        workspace_repo,
+        activity_service,
+        authz,
+        member_repo,
+        task_repo,
+    )
 
 
 def get_task_service(
@@ -177,14 +203,6 @@ def get_settings_service(
     authz: AuthorizationService = Depends(get_authorization_service),
 ) -> SettingsService:
     return SettingsService(settings_repo, member_repo, user_repo, authz)
-
-
-def get_email_service(request: Request) -> EmailService:
-    provider = getattr(request.app.state, "email_provider", None)
-    if provider is None:
-        provider = build_email_provider(get_settings())
-        request.app.state.email_provider = provider
-    return EmailService(provider)
 
 
 def get_auth_service(

@@ -1,7 +1,9 @@
-from sqlalchemy import asc, desc, or_, select
+from datetime import datetime
+
+from sqlalchemy import asc, desc, or_, select, update
 from sqlalchemy.orm import selectinload
 
-from app.models import Workspace, WorkspaceMember
+from app.models import Workspace, WorkspaceInvitation, WorkspaceMember
 from app.repositories.base import BaseRepository
 
 
@@ -93,3 +95,34 @@ class WorkspaceRepository(BaseRepository):
             WorkspaceMember.workspace_id.in_(workspace_ids)
         )
         return set(self.db.scalars(stmt))
+
+    def add_invitation(self, invitation: WorkspaceInvitation) -> WorkspaceInvitation:
+        invitation.invited_email = invitation.invited_email.strip().lower()
+        self.db.add(invitation)
+        return invitation
+
+    def get_invitation_by_token_hash(
+        self, token_hash: str, *, for_update: bool = False
+    ) -> WorkspaceInvitation | None:
+        stmt = select(WorkspaceInvitation).where(
+            WorkspaceInvitation.token_hash == token_hash
+        )
+        if for_update:
+            stmt = stmt.with_for_update()
+        return self.db.scalar(stmt)
+
+    def invalidate_pending_invitations(
+        self, workspace_id: str, invited_email: str, revoked_at: datetime
+    ) -> None:
+        clean_email = invited_email.strip().lower()
+        stmt = (
+            update(WorkspaceInvitation)
+            .where(
+                WorkspaceInvitation.workspace_id == workspace_id,
+                WorkspaceInvitation.invited_email == clean_email,
+                WorkspaceInvitation.accepted_at.is_(None),
+                WorkspaceInvitation.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at)
+        )
+        self.db.execute(stmt)

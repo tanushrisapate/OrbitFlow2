@@ -565,10 +565,15 @@ export function OrbitProvider({ children }) {
   )
 
   const canManageTeamMember = useCallback(
-    (memberId) =>
-      state.workspaces.some(
+    (memberId) => {
+      const managedMatch = state.workspaces.some(
         (ws) => canManageWorkspace(ws.id) && (ws.memberIds || []).includes(memberId),
-      ),
+      )
+      if (!managedMatch) return false
+      return !state.workspaces.some(
+        (ws) => (ws.memberIds || []).includes(memberId) && !canManageWorkspace(ws.id),
+      )
+    },
     [canManageWorkspace, state.workspaces],
   )
 
@@ -849,6 +854,27 @@ export function OrbitProvider({ children }) {
       return null
     },
     [pushToast, syncActivities],
+  )
+
+  const sendWorkspaceEmailInvitation = useCallback(
+    async (workspaceId, { email, role = 'Member' }) => {
+      const res = await orbitApi.sendWorkspaceInvitation(workspaceId, { email, role })
+      pushToast(res?.detail || 'Workspace invitation sent', 'info')
+      return res
+    },
+    [pushToast],
+  )
+
+  const acceptWorkspaceInvitation = useCallback(
+    async (token) => {
+      const membership = await orbitApi.acceptWorkspaceInvitation(token)
+      if (authUser) {
+        await hydrateAuthenticatedSession(authUser)
+      }
+      pushToast('Joined workspace successfully')
+      return membership
+    },
+    [authUser, hydrateAuthenticatedSession, pushToast],
   )
 
   const updateWorkspaceMemberRole = useCallback(
@@ -1451,7 +1477,6 @@ export function OrbitProvider({ children }) {
         try {
           const newComment = await orbitApi.addTaskComment(taskId, {
             text: clean,
-            authorId: currentUserMember.id,
           })
           setApiError('')
           setState((prev) => ({
@@ -1845,6 +1870,8 @@ export function OrbitProvider({ children }) {
     canManageTeamMember,
     refreshWorkspaceMembers,
     inviteWorkspaceMember,
+    sendWorkspaceEmailInvitation,
+    acceptWorkspaceInvitation,
     updateWorkspaceMemberRole,
     removeWorkspaceMember,
     refreshProjectMembers,

@@ -158,8 +158,10 @@ class AuthService:
             self.activity_service.record_activity(
                 activity_type="member",
                 actor_id=member.id,
+                workspace_id=None,
+                project_id=None,
                 message=f"{activity_message} as {member.role}",
-                detail=member.email,
+                detail=None,
             )
         else:
             existing_owner = self.user_repo.get_by_member_id(member.id)

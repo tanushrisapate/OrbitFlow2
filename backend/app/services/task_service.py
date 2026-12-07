@@ -6,12 +6,13 @@ from app.models import Comment, Project, Task
 from app.models.entities import utc_now
 from app.repositories import CommentRepository, MemberRepository, ProjectRepository, TaskRepository
 from app.schemas import CommentCreate, TaskCreate, TaskPriority, TaskStatus, TaskUpdate
-from app.seed import DEFAULT_OWNER_ID, make_id, offset_iso_date
+from app.seed import make_id, offset_iso_date
 from app.services.activity_service import ActivityService
 from app.services.authorization_service import (
     PROJECT_MANAGE_ROLES,
     PROJECT_TASK_WRITE_ROLES,
     AuthorizationService,
+    require_actor_authz,
 )
 
 TaskSortBy = Literal["recent", "dueDate", "priority", "title"]
@@ -105,12 +106,14 @@ class TaskService:
         offset: int = 0,
     ) -> tuple[list[Task], int]:
         """Filter, search, and sort accessible tasks with total matching count."""
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="list tasks"
+        )
         project_ids: set[str] | None = None
-        if actor_member_id is not None and self.authz is not None:
-            if project_id is not None:
-                self.authz.require_project_access(project_id, actor_member_id)
-            else:
-                project_ids = self.authz.get_accessible_project_ids(actor_member_id)
+        if project_id is not None:
+            authz.require_project_access(project_id, actor_id)
+        else:
+            project_ids = authz.get_accessible_project_ids(actor_id)
 
         tasks = self.task_repo.list_all(
             project_id=project_id,
@@ -144,23 +147,21 @@ class TaskService:
         return tasks[offset:end], total
 
     def get_task(self, task_id: str, *, actor_member_id: str | None = None) -> Task:
-        if actor_member_id is not None and self.authz is not None:
-            task, _ = self.authz.require_task_access(
-                task_id, actor_member_id, with_comments=True
-            )
-            return task
-        task = self.task_repo.get_by_id(task_id, with_comments=True)
-        if task is None:
-            raise NotFoundError("Task not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="view this task"
+        )
+        task, _ = authz.require_task_access(
+            task_id, actor_id, with_comments=True
+        )
         return task
 
     def list_task_comments(
         self, task_id: str, *, actor_member_id: str | None = None
     ) -> list[Comment]:
-        if actor_member_id is not None and self.authz is not None:
-            self.authz.require_task_access(task_id, actor_member_id)
-        elif self.task_repo.get_by_id(task_id) is None:
-            raise NotFoundError("Task not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="list task comments"
+        )
+        authz.require_task_access(task_id, actor_id)
         return self.comment_repo.list_by_task(task_id)
 
     def _actor_name(self, actor_id: str | None) -> str:
@@ -208,24 +209,19 @@ class TaskService:
         self, payload: TaskCreate, *, actor_member_id: str | None = None
     ) -> Task:
         """Create a task with project membership/write-role and assignee validation."""
-        if actor_member_id is not None and self.authz is not None:
-            project = self.authz.require_project_access(
-                payload.project_id,
-                actor_member_id,
-                allowed_roles=PROJECT_TASK_WRITE_ROLES,
-            )
-        else:
-            project = self.project_repo.get_by_id(payload.project_id)
-            if project is None:
-                raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="create tasks"
+        )
+        project = authz.require_project_access(
+            payload.project_id,
+            actor_id,
+            allowed_roles=PROJECT_TASK_WRITE_ROLES,
+        )
 
-        assignee_id = payload.assignee_id or actor_member_id or DEFAULT_OWNER_ID
+        assignee_id = payload.assignee_id or actor_id
         if assignee_id and self.member_repo.get_by_id(assignee_id) is None:
             raise NotFoundError("Assignee not found.")
-        if actor_member_id is not None:
-            self._ensure_assignee_in_workspace(project, assignee_id)
-
-        actor_id = actor_member_id or DEFAULT_OWNER_ID
+        self._ensure_assignee_in_workspace(project, assignee_id)
         task = Task(
             id=make_id("task"),
             project_id=payload.project_id,
@@ -238,9 +234,12 @@ class TaskService:
             completed_at=utc_now() if payload.status == "done" else None,
         )
         self.task_repo.add(task)
+        if hasattr(self.task_repo, "db"):
+            self.task_repo.db.flush()
         self.activity_service.record_activity(
             activity_type="create",
             actor_id=actor_id,
+            workspace_id=project.workspace_id,
             project_id=task.project_id,
             task_id=task.id,
             message="created a new task",
@@ -266,42 +265,43 @@ class TaskService:
         actor_member_id: str | None = None,
     ) -> Task:
         """Update task attributes, validate relations, and track status completion."""
-        if actor_member_id is not None and self.authz is not None:
-            task, project = self.authz.require_task_access(
-                task_id,
-                actor_member_id,
-                allowed_roles=PROJECT_TASK_WRITE_ROLES,
-                with_comments=True,
-            )
-        else:
-            task = self.task_repo.get_by_id(task_id, with_comments=True)
-            if task is None:
-                raise NotFoundError("Task not found.")
-            project = self.project_repo.get_by_id(task.project_id)
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="update tasks"
+        )
+        task, project = authz.require_task_access(
+            task_id,
+            actor_id,
+            allowed_roles=PROJECT_TASK_WRITE_ROLES,
+            with_comments=True,
+        )
 
-        actor_id = actor_member_id or DEFAULT_OWNER_ID
         previous_assignee_id = task.assignee_id
         previous_status = task.status
 
         if payload.project_id is not None:
-            if actor_member_id is not None and self.authz is not None:
-                project = self.authz.require_project_access(
-                    payload.project_id,
-                    actor_member_id,
-                    allowed_roles=PROJECT_TASK_WRITE_ROLES,
-                )
-            else:
-                project = self.project_repo.get_by_id(payload.project_id)
-                if project is None:
-                    raise NotFoundError("Project not found.")
+            project = authz.require_project_access(
+                payload.project_id,
+                actor_id,
+                allowed_roles=PROJECT_TASK_WRITE_ROLES,
+            )
             task.project_id = payload.project_id
 
         if payload.assignee_id is not None:
             if payload.assignee_id != "" and self.member_repo.get_by_id(payload.assignee_id) is None:
                 raise NotFoundError("Assignee not found.")
-            if actor_member_id is not None and project is not None and payload.assignee_id:
+            if payload.assignee_id:
                 self._ensure_assignee_in_workspace(project, payload.assignee_id)
             task.assignee_id = payload.assignee_id or None
+        elif (
+            payload.project_id is not None
+            and task.assignee_id
+            and authz.workspace_repo.get_membership(
+                project.workspace_id, task.assignee_id
+            )
+            is None
+        ):
+            # Clear stale assignee if moving a task to another workspace where they lack membership.
+            task.assignee_id = None
 
         if payload.title is not None:
             task.title = payload.title
@@ -334,6 +334,7 @@ class TaskService:
             self.activity_service.record_activity(
                 activity_type="complete" if is_complete else "status",
                 actor_id=actor_id,
+                workspace_id=project.workspace_id if project is not None else None,
                 project_id=task.project_id,
                 task_id=task.id,
                 message="completed a task"
@@ -362,21 +363,23 @@ class TaskService:
         self, task_id: str, *, actor_member_id: str | None = None
     ) -> None:
         """Delete a task (Project Owner/Admin only) and log deletion activity."""
-        if actor_member_id is not None and self.authz is not None:
-            task, _ = self.authz.require_task_access(
-                task_id, actor_member_id, allowed_roles=PROJECT_MANAGE_ROLES
-            )
-        else:
-            task = self.task_repo.get_by_id(task_id)
-            if task is None:
-                raise NotFoundError("Task not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="delete tasks"
+        )
+        task, project = authz.require_task_access(
+            task_id, actor_id, allowed_roles=PROJECT_MANAGE_ROLES
+        )
 
         proj_id = task.project_id
+        workspace_id = project.workspace_id
         title = task.title
         self.task_repo.delete(task)
+        if hasattr(self.task_repo, "db"):
+            self.task_repo.db.flush()
         self.activity_service.record_activity(
             activity_type="update",
-            actor_id=actor_member_id or DEFAULT_OWNER_ID,
+            actor_id=actor_id,
+            workspace_id=workspace_id,
             project_id=proj_id,
             task_id=None,
             message="deleted a task",
@@ -391,45 +394,20 @@ class TaskService:
         *,
         actor_member_id: str | None = None,
     ) -> Comment:
-        """Add a comment to a task and record a comment activity."""
-        if actor_member_id is not None and self.authz is not None:
-            task, project = self.authz.require_task_access(
-                task_id, actor_member_id, allowed_roles=PROJECT_TASK_WRITE_ROLES
-            )
-        else:
-            task = self.task_repo.get_by_id(task_id)
-            if task is None:
-                raise NotFoundError("Task not found.")
-            project = self.project_repo.get_by_id(task.project_id)
+        """Add a comment to a task attributed strictly to the authenticated project actor."""
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="comment on tasks"
+        )
+        task, project = authz.require_task_access(
+            task_id, actor_id, allowed_roles=PROJECT_TASK_WRITE_ROLES
+        )
 
-        if payload.author_id is not None:
-            if self.member_repo.get_by_id(payload.author_id) is None:
-                raise NotFoundError("Author not found.")
-            if (
-                actor_member_id is not None
-                and payload.author_id != actor_member_id
-                and self.authz is not None
-                and project is not None
-                and self.authz.workspace_repo.get_membership(
-                    project.workspace_id, payload.author_id
-                )
-                is None
-            ):
-                author_ws = self.authz.workspace_repo.list_workspace_ids_for_member(
-                    payload.author_id
-                )
-                linked_user = (
-                    self.authz.user_repo.get_by_member_id(payload.author_id)
-                    if self.authz.user_repo is not None
-                    else None
-                )
-                if author_ws or linked_user is not None:
-                    raise ForbiddenError(
-                        "Cannot attribute comment to a member outside this workspace."
-                    )
-            author_id = payload.author_id
-        else:
-            author_id = actor_member_id or DEFAULT_OWNER_ID
+        if payload.author_id is not None and payload.author_id != actor_id:
+            raise ForbiddenError("Cannot attribute comment to another member.")
+
+        if self.member_repo.get_by_id(actor_id) is None:
+            raise ForbiddenError("Authenticated member profile not found.")
+        author_id = actor_id
 
         comment = Comment(
             id=make_id("c"),
@@ -441,6 +419,7 @@ class TaskService:
         self.activity_service.record_activity(
             activity_type="comment",
             actor_id=author_id,
+            workspace_id=project.workspace_id if project is not None else None,
             project_id=task.project_id,
             task_id=task_id,
             message="commented on a task",

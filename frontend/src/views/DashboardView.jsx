@@ -80,7 +80,6 @@ export default function DashboardView() {
     }))
   }, [scopedTasks])
 
-  const recentActivities = state.activities.slice(0, 5)
   const memberById = useMemo(
     () => Object.fromEntries(state.members.map((m) => [m.id, m])),
     [state.members],
@@ -89,6 +88,17 @@ export default function DashboardView() {
     () => Object.fromEntries(state.projects.map((p) => [p.id, p])),
     [state.projects],
   )
+  const recentActivities = useMemo(() => {
+    const list =
+      workspaceId === 'all'
+        ? state.activities
+        : state.activities.filter((act) => {
+            if (act.workspaceId) return act.workspaceId === workspaceId
+            if (act.projectId) return projectById[act.projectId]?.workspaceId === workspaceId
+            return false
+          })
+    return list.slice(0, 5)
+  }, [projectById, state.activities, workspaceId])
 
   const getActivityVisual = (type) => {
     if (type === 'complete') return { cls: 'complete-icon', icon: 'fa-regular fa-circle-check' }

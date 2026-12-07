@@ -1,7 +1,7 @@
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models import Notification
 from app.repositories import NotificationRepository
-from app.services.authorization_service import AuthorizationService
+from app.services.authorization_service import AuthorizationService, require_actor_authz
 
 
 class NotificationService:
@@ -39,17 +39,12 @@ class NotificationService:
         limit: int | None = None,
         offset: int = 0,
     ) -> tuple[list[Notification], int]:
-        if actor_member_id is None:
-            all_items = self.notification_repo.list_all(limit=limit, offset=offset)
-            return all_items, len(all_items)
-
-        project_ids = (
-            self.authz.get_accessible_project_ids(actor_member_id)
-            if self.authz is not None
-            else None
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="list notifications"
         )
+        project_ids = authz.get_accessible_project_ids(actor_id)
         return self.notification_repo.list_by_recipient_with_total(
-            actor_member_id,
+            actor_id,
             project_ids=project_ids,
             unread_only=unread_only,
             limit=limit,
@@ -59,17 +54,16 @@ class NotificationService:
     def mark_notification_read(
         self, notification_id: str, *, actor_member_id: str | None = None
     ) -> Notification:
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="update notifications"
+        )
         item = self.notification_repo.get_by_id(notification_id)
         if item is None:
             raise NotFoundError("Notification not found.")
-        if actor_member_id is not None and item.recipient_id != actor_member_id:
+        if item.recipient_id != actor_id:
             raise ForbiddenError("You do not have access to this notification.")
-        if (
-            actor_member_id is not None
-            and self.authz is not None
-            and item.project_id not in (None, "", "all")
-        ):
-            self.authz.require_project_access(item.project_id, actor_member_id)
+        if item.project_id not in (None, "", "all"):
+            authz.require_project_access(item.project_id, actor_id)
         item.read = True
         self.notification_repo.commit()
         self.notification_repo.refresh(item)
@@ -78,10 +72,9 @@ class NotificationService:
     def mark_all_notifications_read(
         self, *, actor_member_id: str | None = None
     ) -> list[Notification]:
-        if actor_member_id is not None:
-            self.notification_repo.mark_all_read_for_recipient(actor_member_id)
-            self.notification_repo.commit()
-            return self.list_notifications(actor_member_id=actor_member_id)
-        self.notification_repo.mark_all_read()
+        actor_id, _ = require_actor_authz(
+            actor_member_id, self.authz, action="update notifications"
+        )
+        self.notification_repo.mark_all_read_for_recipient(actor_id)
         self.notification_repo.commit()
-        return self.notification_repo.list_all()
+        return self.list_notifications(actor_member_id=actor_id)

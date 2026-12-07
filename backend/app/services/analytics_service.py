@@ -3,7 +3,7 @@ from typing import Literal
 
 from app.repositories import TaskRepository
 from app.schemas import AnalyticsSummaryOut, TrendPoint
-from app.services.authorization_service import AuthorizationService
+from app.services.authorization_service import AuthorizationService, require_actor_authz
 from app.services.task_service import is_task_overdue
 
 AnalyticsPeriod = Literal["week", "month", "year"]
@@ -28,12 +28,14 @@ class AnalyticsService:
         actor_member_id: str | None = None,
     ) -> AnalyticsSummaryOut:
         """Compute task distribution, completion rate, overdue count, and trend series."""
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="access analytics"
+        )
         project_ids: set[str] | None = None
-        if actor_member_id is not None and self.authz is not None:
-            if project_id is not None and project_id != "all":
-                self.authz.require_project_access(project_id, actor_member_id)
-            else:
-                project_ids = self.authz.get_accessible_project_ids(actor_member_id)
+        if project_id is not None and project_id != "all":
+            authz.require_project_access(project_id, actor_id)
+        else:
+            project_ids = authz.get_accessible_project_ids(actor_id)
 
         tasks = self.task_repo.list_for_analytics(
             project_id=project_id,

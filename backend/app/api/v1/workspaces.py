@@ -1,9 +1,17 @@
 from fastapi import APIRouter, Depends, Query, Response, status
 
-from app.core.dependencies import get_current_member_id, get_workspace_service
-from app.models import Workspace
+from app.core.dependencies import (
+    get_current_member_id,
+    get_current_user,
+    get_workspace_service,
+    rate_limit_auth,
+)
+from app.models import User, Workspace
 from app.schemas import (
+    MessageResponse,
     WorkspaceCreate,
+    WorkspaceEmailInviteRequest,
+    WorkspaceInvitationAcceptRequest,
     WorkspaceMemberInviteRequest,
     WorkspaceMemberResponse,
     WorkspaceMemberRoleUpdate,
@@ -128,3 +136,33 @@ def remove_workspace_member(
         workspace_id, member_id, actor_member_id=actor_member_id
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post(
+    "/{workspace_id}/invitations",
+    response_model=MessageResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit_auth("workspace_invite"))],
+)
+def send_workspace_invitation(
+    workspace_id: str,
+    payload: WorkspaceEmailInviteRequest,
+    actor_member_id: str = Depends(get_current_member_id),
+    service: WorkspaceService = Depends(get_workspace_service),
+) -> MessageResponse:
+    return service.send_workspace_email_invitation(
+        workspace_id, payload, actor_member_id=actor_member_id
+    )
+
+
+@router.post(
+    "/invitations/accept",
+    response_model=WorkspaceMemberResponse,
+    dependencies=[Depends(rate_limit_auth("workspace_invite_accept"))],
+)
+def accept_workspace_invitation(
+    payload: WorkspaceInvitationAcceptRequest,
+    current_user: User = Depends(get_current_user),
+    service: WorkspaceService = Depends(get_workspace_service),
+) -> WorkspaceMemberResponse:
+    return service.accept_workspace_invitation(payload, actor_user=current_user)

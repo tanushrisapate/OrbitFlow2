@@ -319,6 +319,16 @@ export const orbitApi = {
       `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
       { method: 'DELETE' },
     ),
+  sendWorkspaceInvitation: (workspaceId, payload) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
+      method: 'POST',
+      body: payload,
+    }),
+  acceptWorkspaceInvitation: (token) =>
+    request('/workspaces/invitations/accept', {
+      method: 'POST',
+      body: { token },
+    }),
 
   // --- Projects & Project Members ---
   getProjects: (params, signal) =>

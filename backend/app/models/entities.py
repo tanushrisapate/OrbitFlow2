@@ -202,9 +202,18 @@ class Activity(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    actor_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    project_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    actor_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    workspace_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    task_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     message: Mapped[str] = mapped_column(String(255), nullable=False)
     comment_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -331,3 +340,22 @@ class PasswordResetToken(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
 
     user: Mapped[User] = relationship(back_populates="password_reset_tokens")
+
+
+class WorkspaceInvitation(Base):
+    __tablename__ = "workspace_invitations"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    inviter_member_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("members.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    invited_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="Member")
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)

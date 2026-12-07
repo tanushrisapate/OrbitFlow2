@@ -95,6 +95,34 @@ class WorkspaceMemberInviteRequest(CamelModel):
     role: WorkspaceMemberAssignRole = "Member"
 
 
+class WorkspaceEmailInviteRequest(CamelModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        from_attributes=True,
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    email: EmailStr
+    role: Literal["Member"] = "Member"
+
+
+class WorkspaceInvitationAcceptRequest(CamelModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        from_attributes=True,
+        populate_by_name=True,
+        alias_generator=to_camel,
+    )
+
+    token: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        return _strip_required(v, "Invitation token")
+
+
 class WorkspaceMemberRoleUpdate(CamelModel):
     role: WorkspaceMemberAssignRole
 
@@ -300,6 +328,7 @@ class ActivityOut(CamelModel):
     id: str
     type: str
     actor_id: str | None
+    workspace_id: str | None = None
     project_id: str | None
     task_id: str | None
     message: str

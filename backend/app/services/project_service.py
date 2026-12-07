@@ -2,7 +2,7 @@ from typing import Literal
 
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models import Member, Project, ProjectMember, Task
-from app.repositories import MemberRepository, ProjectRepository, WorkspaceRepository
+from app.repositories import MemberRepository, ProjectRepository, TaskRepository, WorkspaceRepository
 from app.schemas import (
     ProjectCreate,
     ProjectMemberInviteRequest,
@@ -10,13 +10,15 @@ from app.schemas import (
     ProjectMemberRoleUpdate,
     ProjectUpdate,
 )
-from app.seed import DEFAULT_OWNER_ID, make_id, offset_iso_date
+from app.seed import make_id, offset_iso_date
 from app.services.activity_service import ActivityService
 from app.services.authorization_service import (
     PROJECT_DELETE_ROLES,
     PROJECT_MANAGE_ROLES,
     WORKSPACE_MANAGE_ROLES,
     AuthorizationService,
+    require_actor_authz,
+    select_project_replacement_assignee,
 )
 
 ProjectStatusFilter = Literal["active", "completed"]
@@ -42,12 +44,29 @@ class ProjectService:
         activity_service: ActivityService,
         authz: AuthorizationService | None = None,
         member_repo: MemberRepository | None = None,
+        task_repo: TaskRepository | None = None,
     ) -> None:
         self.project_repo = project_repo
         self.workspace_repo = workspace_repo
         self.activity_service = activity_service
         self.authz = authz
         self.member_repo = member_repo
+        self.task_repo = task_repo
+
+    def _reassign_project_tasks(
+        self, project: Project, removed_member_id: str, actor_member_id: str | None
+    ) -> None:
+        if self.task_repo is None:
+            return
+        ws = getattr(project, "workspace", None) or self.workspace_repo.get_by_id(project.workspace_id)
+        fallback_id = select_project_replacement_assignee(
+            list(project.memberships),
+            removed_member_id,
+            workspace_owner_id=ws.owner_id if ws is not None else None,
+        )
+        self.task_repo.reassign_assignee(
+            removed_member_id, fallback_id, project_ids={project.id}
+        )
 
     def list_projects(
         self,
@@ -59,11 +78,12 @@ class ProjectService:
         actor_member_id: str | None = None,
     ) -> list[Project]:
         """List accessible projects with workspace/status filtering, search, and sorting."""
-        project_ids: set[str] | None = None
-        if actor_member_id is not None and self.authz is not None:
-            project_ids = self.authz.get_accessible_project_ids(
-                actor_member_id, workspace_id=workspace_id
-            )
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="list projects"
+        )
+        project_ids = authz.get_accessible_project_ids(
+            actor_id, workspace_id=workspace_id
+        )
 
         projects = self.project_repo.list_all(
             workspace_id=workspace_id,
@@ -90,20 +110,18 @@ class ProjectService:
     def get_project(
         self, project_id: str, *, actor_member_id: str | None = None
     ) -> Project:
-        if actor_member_id is not None and self.authz is not None:
-            return self.authz.require_project_access(
-                project_id, actor_member_id, with_members=True
-            )
-        project = self.project_repo.get_by_id(project_id, with_members=True)
-        if project is None:
-            raise NotFoundError("Project not found.")
-        return project
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="view this project"
+        )
+        return authz.require_project_access(
+            project_id, actor_id, with_members=True
+        )
 
     def _ensure_members_in_workspace(
         self, workspace_id: str, member_ids: list[str]
     ) -> None:
         if self.authz is None:
-            return
+            raise BadRequestError("Authorization context is required.")
         for mid in member_ids:
             if self.workspace_repo.get_membership(workspace_id, mid) is None:
                 raise BadRequestError(
@@ -114,23 +132,21 @@ class ProjectService:
         self, payload: ProjectCreate, *, actor_member_id: str | None = None
     ) -> Project:
         """Create a project linked to an existing workspace (Workspace Owner/Admin only)."""
-        if actor_member_id is not None and self.authz is not None:
-            self.authz.require_workspace_access(
-                payload.workspace_id,
-                actor_member_id,
-                allowed_roles=WORKSPACE_MANAGE_ROLES,
-            )
-        elif self.workspace_repo.get_by_id(payload.workspace_id) is None:
-            raise NotFoundError("Workspace not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="create a project"
+        )
+        authz.require_workspace_access(
+            payload.workspace_id,
+            actor_id,
+            allowed_roles=WORKSPACE_MANAGE_ROLES,
+        )
 
-        owner_id = actor_member_id or DEFAULT_OWNER_ID
+        owner_id = actor_id
         requested_ids = list(dict.fromkeys(payload.member_ids))
         if owner_id not in requested_ids:
             requested_ids.insert(0, owner_id)
 
-        members = self.activity_service.resolve_members(
-            requested_ids, fallback_default=True
-        )
+        members = self.activity_service.resolve_members(requested_ids)
         self._ensure_members_in_workspace(payload.workspace_id, [m.id for m in members])
 
         proj_id = make_id("proj")
@@ -155,9 +171,12 @@ class ProjectService:
             memberships=memberships,
         )
         self.project_repo.add(project)
+        if hasattr(self.project_repo, "db"):
+            self.project_repo.db.flush()
         self.activity_service.record_activity(
             activity_type="create",
             actor_id=owner_id,
+            workspace_id=project.workspace_id,
             project_id=project.id,
             message="created a new project",
             detail=project.name,
@@ -174,28 +193,23 @@ class ProjectService:
         actor_member_id: str | None = None,
     ) -> Project:
         """Update a project and validate project/workspace permissions & membership."""
-        if actor_member_id is not None and self.authz is not None:
-            project = self.authz.require_project_access(
-                project_id,
-                actor_member_id,
-                allowed_roles=PROJECT_MANAGE_ROLES,
-                with_members=True,
-            )
-        else:
-            project = self.project_repo.get_by_id(project_id, with_members=True)
-            if project is None:
-                raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="update this project"
+        )
+        project = authz.require_project_access(
+            project_id,
+            actor_id,
+            allowed_roles=PROJECT_MANAGE_ROLES,
+            with_members=True,
+        )
 
         target_workspace_id = project.workspace_id
         if payload.workspace_id is not None and payload.workspace_id != project.workspace_id:
-            if actor_member_id is not None and self.authz is not None:
-                self.authz.require_workspace_access(
-                    payload.workspace_id,
-                    actor_member_id,
-                    allowed_roles=WORKSPACE_MANAGE_ROLES,
-                )
-            elif self.workspace_repo.get_by_id(payload.workspace_id) is None:
-                raise NotFoundError("Workspace not found.")
+            authz.require_workspace_access(
+                payload.workspace_id,
+                actor_id,
+                allowed_roles=WORKSPACE_MANAGE_ROLES,
+            )
             target_workspace_id = payload.workspace_id
             project.workspace_id = payload.workspace_id
 
@@ -224,6 +238,7 @@ class ProjectService:
 
             for pm in list(project.memberships):
                 if pm.member_id not in resolved_ids:
+                    self._reassign_project_tasks(project, pm.member_id, actor_member_id)
                     project.memberships.remove(pm)
             for member in resolved:
                 if member.id not in existing_by_member:
@@ -249,21 +264,25 @@ class ProjectService:
         self, project_id: str, *, actor_member_id: str | None = None
     ) -> None:
         """Delete a project (Project Owner only), cascading to tasks and notifications."""
-        if actor_member_id is not None and self.authz is not None:
-            project = self.authz.require_project_access(
-                project_id, actor_member_id, allowed_roles=PROJECT_DELETE_ROLES
-            )
-        else:
-            project = self.project_repo.get_by_id(project_id)
-            if project is None:
-                raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="delete this project"
+        )
+        project = authz.require_project_access(
+            project_id, actor_id, allowed_roles=PROJECT_DELETE_ROLES
+        )
 
         self.activity_service.delete_project_notifications({project_id})
+        if hasattr(self.activity_service, "delete_project_activities"):
+            self.activity_service.delete_project_activities({project_id})
         proj_name = project.name
         self.project_repo.delete(project)
+        if hasattr(self.project_repo, "db"):
+            self.project_repo.db.flush()
         self.activity_service.record_activity(
             activity_type="update",
-            actor_id=actor_member_id or DEFAULT_OWNER_ID,
+            actor_id=actor_id,
+            workspace_id=None,
+            project_id=None,
             message="deleted project",
             detail=proj_name,
         )
@@ -273,10 +292,10 @@ class ProjectService:
         self, project_id: str, *, actor_member_id: str | None = None
     ) -> list[ProjectMemberResponse]:
         """List members and their project-specific roles."""
-        if actor_member_id is not None and self.authz is not None:
-            self.authz.require_project_access(project_id, actor_member_id)
-        elif self.project_repo.get_by_id(project_id) is None:
-            raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="list project members"
+        )
+        authz.require_project_access(project_id, actor_id)
 
         memberships = self.project_repo.list_memberships(project_id)
         return [self._to_member_response(pm) for pm in memberships]
@@ -289,14 +308,12 @@ class ProjectService:
         actor_member_id: str | None = None,
     ) -> ProjectMemberResponse:
         """Add an existing workspace member to a project with Admin, Member, or Viewer role."""
-        if actor_member_id is not None and self.authz is not None:
-            project = self.authz.require_project_access(
-                project_id, actor_member_id, allowed_roles=PROJECT_MANAGE_ROLES
-            )
-        else:
-            project = self.project_repo.get_by_id(project_id)
-            if project is None:
-                raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="add project members"
+        )
+        project = authz.require_project_access(
+            project_id, actor_id, allowed_roles=PROJECT_MANAGE_ROLES
+        )
 
         member: Member | None = (
             self.member_repo.get_by_id(payload.member_id) if self.member_repo else None
@@ -320,10 +337,10 @@ class ProjectService:
             role=payload.role,
         )
         self.project_repo.add(pm)
-        actor_id = actor_member_id or DEFAULT_OWNER_ID
         self.activity_service.record_activity(
             activity_type="member",
             actor_id=actor_id,
+            workspace_id=project.workspace_id,
             project_id=project.id,
             message=f"added {member.name} to project as {payload.role}",
             detail=project.name,
@@ -350,12 +367,12 @@ class ProjectService:
         actor_member_id: str | None = None,
     ) -> ProjectMemberResponse:
         """Update a non-owner member's role within this project only."""
-        if actor_member_id is not None and self.authz is not None:
-            self.authz.require_project_access(
-                project_id, actor_member_id, allowed_roles=PROJECT_MANAGE_ROLES
-            )
-        elif self.project_repo.get_by_id(project_id) is None:
-            raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="update project member roles"
+        )
+        authz.require_project_access(
+            project_id, actor_id, allowed_roles=PROJECT_MANAGE_ROLES
+        )
 
         pm = self.project_repo.get_membership(project_id, target_member_id)
         if pm is None:
@@ -377,14 +394,15 @@ class ProjectService:
         actor_member_id: str | None = None,
     ) -> None:
         """Remove a non-owner member from a project (Owner/Admin only)."""
-        if actor_member_id is not None and self.authz is not None:
-            project = self.authz.require_project_access(
-                project_id, actor_member_id, allowed_roles=PROJECT_MANAGE_ROLES
-            )
-        else:
-            project = self.project_repo.get_by_id(project_id)
-            if project is None:
-                raise NotFoundError("Project not found.")
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="remove project members"
+        )
+        project = authz.require_project_access(
+            project_id,
+            actor_id,
+            allowed_roles=PROJECT_MANAGE_ROLES,
+            with_members=True,
+        )
 
         pm = self.project_repo.get_membership(project_id, target_member_id)
         if pm is None:
@@ -394,10 +412,12 @@ class ProjectService:
             raise BadRequestError("Cannot remove a project owner.")
 
         member_name = pm.member.name if pm.member is not None else target_member_id
+        self._reassign_project_tasks(project, target_member_id, actor_id)
         self.project_repo.delete(pm)
         self.activity_service.record_activity(
             activity_type="member",
-            actor_id=actor_member_id or DEFAULT_OWNER_ID,
+            actor_id=actor_id,
+            workspace_id=project.workspace_id,
             project_id=project.id,
             message=f"removed {member_name} from project",
             detail=project.name,

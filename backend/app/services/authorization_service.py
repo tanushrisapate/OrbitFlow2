@@ -1,5 +1,5 @@
 from app.core.exceptions import ForbiddenError, NotFoundError
-from app.models import Member, Project, Task, Workspace, WorkspaceMember
+from app.models import Member, Project, ProjectMember, Task, Workspace, WorkspaceMember
 from app.repositories import (
     MemberRepository,
     ProjectRepository,
@@ -152,19 +152,71 @@ class AuthorizationService:
         return member
 
     def require_member_manage_access(self, target_member_id: str, actor_member_id: str) -> Member:
-        """Verify actor is Owner/Admin in a shared workspace with target member."""
+        """Verify actor can manage a non-user placeholder member across all their workspaces."""
         member = self.member_repo.get_by_id(target_member_id)
         if member is None:
             raise NotFoundError("Member not found.")
 
         admin_ws_ids = self.require_any_admin_workspace(actor_member_id)
-        target_ws_ids = self.workspace_repo.list_workspace_ids_for_member(target_member_id)
-        if not (admin_ws_ids & target_ws_ids):
-            linked_user = (
-                self.user_repo.get_by_member_id(target_member_id)
-                if self.user_repo is not None
-                else None
+        linked_user = (
+            self.user_repo.get_by_member_id(target_member_id)
+            if self.user_repo is not None
+            else None
+        )
+        if linked_user is not None:
+            raise ForbiddenError(
+                "Global user accounts cannot be modified or deleted by workspace administrators."
             )
-            if target_ws_ids or linked_user is not None:
-                raise ForbiddenError("You do not have permission to manage this member.")
+
+        target_ws_ids = self.workspace_repo.list_workspace_ids_for_member(target_member_id)
+        if target_ws_ids and not target_ws_ids.issubset(admin_ws_ids):
+            raise ForbiddenError("You do not have permission to manage this member.")
         return member
+
+    def require_member_assignable(self, target_member_id: str, actor_member_id: str) -> Member:
+        """Verify target member exists and is already within actor's accessible team directory."""
+        member = self.member_repo.get_by_id(target_member_id)
+        if member is None:
+            raise NotFoundError("One or more members not found.")
+        if target_member_id == actor_member_id:
+            return member
+        visible_ids = self.get_accessible_member_ids(actor_member_id)
+        if target_member_id not in visible_ids:
+            raise ForbiddenError(
+                "You do not have permission to add external members directly. Send a workspace invitation instead."
+            )
+        return member
+
+
+def require_actor_authz(
+    actor_member_id: str | None,
+    authz: "AuthorizationService | None",
+    *,
+    action: str = "perform this operation",
+) -> tuple[str, "AuthorizationService"]:
+    """Fail closed whenever actor identity or authorization context is missing."""
+    if not actor_member_id or authz is None:
+        raise ForbiddenError(f"Authorization context is required to {action}.")
+    return actor_member_id, authz
+
+
+def select_project_replacement_assignee(
+    memberships: list[ProjectMember],
+    removed_member_id: str,
+    *,
+    workspace_owner_id: str | None = None,
+) -> str | None:
+    """Pick an eligible remaining ProjectMember for task reassignment, or None if none exist."""
+    eligible = [pm for pm in memberships if pm.member_id != removed_member_id]
+    if not eligible:
+        return None
+
+    for preferred_role in ("Owner", "Admin"):
+        match = next((pm.member_id for pm in eligible if pm.role == preferred_role), None)
+        if match is not None:
+            return match
+
+    eligible_ids = {pm.member_id for pm in eligible}
+    if workspace_owner_id and workspace_owner_id in eligible_ids:
+        return workspace_owner_id
+    return None

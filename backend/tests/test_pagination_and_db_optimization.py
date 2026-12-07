@@ -35,13 +35,24 @@ def test_tasks_activities_notifications_pagination_headers_and_slicing(
         json={"name": "Paginated WS", "description": "Testing pagination"},
         headers=headers,
     ).json()
+    from tests.conftest import extract_latest_email_token
+
     assert (
         client.post(
-            f"/api/v1/workspaces/{ws['id']}/members",
-            json={"memberId": assignee_id, "role": "Member"},
+            f"/api/v1/workspaces/{ws['id']}/invitations",
+            json={"email": "pagination_assignee@example.com", "role": "Member"},
             headers=headers,
         ).status_code
-        == 201
+        == 202
+    )
+    inv_token = extract_latest_email_token(client, "pagination_assignee@example.com")
+    assert (
+        client.post(
+            "/api/v1/workspaces/invitations/accept",
+            json={"token": inv_token},
+            headers=assignee_headers,
+        ).status_code
+        == 200
     )
     proj = client.post(
         "/api/v1/projects",
@@ -119,8 +130,21 @@ def test_database_indexes_constraints_and_pool_configuration(tmp_path):
     expected_indexes = {
         "tasks": {"ix_tasks_assignee_id", "ix_tasks_created_at", "ix_tasks_project_id"},
         "comments": {"ix_comments_task_id", "ix_comments_author_id"},
-        "activities": {"ix_activities_actor_id", "ix_activities_created_at", "ix_activities_project_id"},
+        "activities": {
+            "ix_activities_actor_id",
+            "ix_activities_created_at",
+            "ix_activities_project_id",
+            "ix_activities_workspace_id",
+            "ix_activities_task_id",
+        },
         "notifications": {"ix_notifications_recipient_id", "ix_notifications_project_id", "ix_notifications_created_at"},
+        "workspace_invitations": {
+            "ix_workspace_invitations_workspace_id",
+            "ix_workspace_invitations_inviter_member_id",
+            "ix_workspace_invitations_invited_email",
+            "ix_workspace_invitations_token_hash",
+            "ix_workspace_invitations_expires_at",
+        },
     }
     for table, required_names in expected_indexes.items():
         actual_names = {idx["name"] for idx in inspector.get_indexes(table)}

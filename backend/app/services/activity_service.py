@@ -1,9 +1,9 @@
 from collections.abc import Iterable
 
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models import Activity, Member, Notification
 from app.repositories import ActivityRepository, MemberRepository, NotificationRepository
-from app.seed import DEFAULT_OWNER_ID, make_id
+from app.seed import make_id
 from app.services.authorization_service import AuthorizationService
 
 
@@ -26,6 +26,7 @@ class ActivityService:
         self,
         *,
         project_id: str | None = None,
+        workspace_id: str | None = None,
         activity_type: str | None = None,
         q: str | None = None,
         actor_member_id: str | None = None,
@@ -35,6 +36,7 @@ class ActivityService:
         """List chronological activity feed with optional filters and pagination."""
         items, _ = self.list_activities_paginated(
             project_id=project_id,
+            workspace_id=workspace_id,
             activity_type=activity_type,
             q=q,
             actor_member_id=actor_member_id,
@@ -47,6 +49,7 @@ class ActivityService:
         self,
         *,
         project_id: str | None = None,
+        workspace_id: str | None = None,
         activity_type: str | None = None,
         q: str | None = None,
         actor_member_id: str | None = None,
@@ -54,19 +57,38 @@ class ActivityService:
         offset: int = 0,
     ) -> tuple[list[Activity], int]:
         """List chronological activity feed and total matching count."""
-        project_ids: set[str] | None = None
-        actor_ids: set[str] | None = None
-        if actor_member_id is not None and self.authz is not None:
-            if project_id is not None:
-                self.authz.require_project_access(project_id, actor_member_id)
-            else:
-                project_ids = self.authz.get_accessible_project_ids(actor_member_id)
-                actor_ids = self.authz.get_accessible_member_ids(actor_member_id)
+        if not actor_member_id or self.authz is None:
+            raise ForbiddenError("Authorization context is required to access activities.")
+
+        if project_id is not None:
+            project = self.authz.require_project_access(project_id, actor_member_id)
+            if workspace_id is not None and project.workspace_id != workspace_id:
+                return [], 0
+            return self.activity_repo.list_all_with_total(
+                project_id=project_id,
+                workspace_id=workspace_id,
+                activity_type=activity_type,
+                q=q,
+                limit=limit,
+                offset=offset,
+            )
+
+        if workspace_id is not None:
+            self.authz.require_workspace_access(workspace_id, actor_member_id)
+            workspace_ids = {workspace_id}
+            project_ids = self.authz.get_accessible_project_ids(
+                actor_member_id, workspace_id=workspace_id
+            )
+            private_actor_id: str | None = None
+        else:
+            workspace_ids = self.authz.get_accessible_workspace_ids(actor_member_id)
+            project_ids = self.authz.get_accessible_project_ids(actor_member_id)
+            private_actor_id = actor_member_id
 
         return self.activity_repo.list_all_with_total(
-            project_id=project_id,
+            workspace_ids=workspace_ids,
             project_ids=project_ids,
-            actor_ids=actor_ids,
+            private_actor_id=private_actor_id,
             activity_type=activity_type,
             q=q,
             limit=limit,
@@ -78,7 +100,8 @@ class ActivityService:
         *,
         activity_type: str,
         message: str,
-        actor_id: str | None = DEFAULT_OWNER_ID,
+        actor_id: str | None = None,
+        workspace_id: str | None = None,
         project_id: str | None = None,
         task_id: str | None = None,
         comment_text: str | None = None,
@@ -89,6 +112,7 @@ class ActivityService:
             id=make_id("act"),
             type=activity_type,
             actor_id=actor_id,
+            workspace_id=workspace_id,
             project_id=project_id,
             task_id=task_id,
             message=message,
@@ -97,20 +121,15 @@ class ActivityService:
         )
         return self.activity_repo.add(item)
 
-    def resolve_members(
-        self, member_ids: list[str], fallback_default: bool = False
-    ) -> list[Member]:
+    def resolve_members(self, member_ids: list[str]) -> list[Member]:
         """Fetch matching Member rows and reject unknown member IDs."""
-        if member_ids:
-            unique_ids = list(dict.fromkeys(member_ids))
-            members = self.member_repo.list_by_ids(unique_ids)
-            if len(members) != len(unique_ids):
-                raise NotFoundError("One or more members not found.")
-            return members
-        if fallback_default:
-            owner = self.member_repo.get_by_id(DEFAULT_OWNER_ID) or self.member_repo.get_first()
-            return [owner] if owner else []
-        return []
+        if not member_ids:
+            return []
+        unique_ids = list(dict.fromkeys(member_ids))
+        members = self.member_repo.list_by_ids(unique_ids)
+        if len(members) != len(unique_ids):
+            raise NotFoundError("One or more members not found.")
+        return members
 
     def get_actor_name(self, actor_id: str | None) -> str:
         """Resolve a display name for activity/notification text."""
@@ -153,3 +172,11 @@ class ActivityService:
     def delete_project_notifications(self, project_ids: set[str]) -> None:
         """Remove notifications tied to deleted project IDs."""
         self.notification_repo.delete_by_project_ids(project_ids)
+
+    def delete_project_activities(self, project_ids: set[str]) -> None:
+        """Remove activities tied to deleted project IDs."""
+        self.activity_repo.delete_by_project_ids(project_ids)
+
+    def delete_workspace_activities(self, workspace_id: str) -> None:
+        """Remove activities tied to a deleted workspace ID."""
+        self.activity_repo.delete_by_workspace_id(workspace_id)

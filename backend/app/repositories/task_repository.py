@@ -57,7 +57,16 @@ class TaskRepository(BaseRepository):
         stmt = select(Task).options(selectinload(Task.comments)).where(Task.id == task_id)
         return self.db.scalar(stmt)
 
-    def reassign_assignee(self, from_member_id: str, to_member_id: str | None) -> None:
-        self.db.execute(
-            update(Task).where(Task.assignee_id == from_member_id).values(assignee_id=to_member_id)
-        )
+    def reassign_assignee(
+        self,
+        from_member_id: str,
+        to_member_id: str | None,
+        *,
+        project_ids: set[str] | None = None,
+    ) -> None:
+        if project_ids is not None and not project_ids:
+            return
+        stmt = update(Task).where(Task.assignee_id == from_member_id)
+        if project_ids is not None:
+            stmt = stmt.where(Task.project_id.in_(project_ids))
+        self.db.execute(stmt.values(assignee_id=to_member_id))

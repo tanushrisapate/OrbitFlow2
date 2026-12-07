@@ -192,3 +192,46 @@ class EmailService:
                 html_body=html_body,
             )
         )
+
+    def send_workspace_invitation_email(
+        self,
+        *,
+        to_email: str,
+        workspace_name: str,
+        inviter_name: str,
+        role: str,
+        accept_url: str,
+        expires_hours: int,
+    ) -> None:
+        safe_ws = escape(workspace_name)
+        safe_inviter = escape(inviter_name)
+        safe_role = escape(role)
+        safe_url = escape(accept_url, quote=True)
+        subject = f"Invitation to join {workspace_name} on Orbit Flow"
+        text_body = (
+            f"Hi,\n\n"
+            f"{inviter_name} invited you to join the \"{workspace_name}\" workspace on Orbit Flow as {role}.\n\n"
+            f"Accept the invitation using the single-use link below:\n\n"
+            f"{accept_url}\n\n"
+            f"This invitation expires in {expires_hours} hours. "
+            "If you were not expecting this invitation, you can safely ignore this email.\n"
+        )
+        html_body = (
+            "<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:560px;margin:0 auto;color:#1b281f;\">"
+            "<h2 style=\"color:#1c4727;\">Workspace Invitation</h2>"
+            f"<p><strong>{safe_inviter}</strong> invited you to join <strong>{safe_ws}</strong> as <strong>{safe_role}</strong>.</p>"
+            f"<p style=\"margin:24px 0;\"><a href=\"{safe_url}\" "
+            "style=\"background:#28783a;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600;\">"
+            "Accept Invitation</a></p>"
+            f"<p style=\"font-size:13px;color:#5d6960;\">This single-use link expires in {expires_hours} hours.</p>"
+            "<p style=\"font-size:13px;color:#5d6960;\">If you were not expecting this invitation, you may ignore this email.</p>"
+            "</div>"
+        )
+        self.provider.send(
+            EmailMessage(
+                to=to_email,
+                subject=subject,
+                text_body=text_body,
+                html_body=html_body,
+            )
+        )

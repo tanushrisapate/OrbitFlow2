@@ -42,13 +42,13 @@ def test_relationship_fk_validation_errors(authed_client):
     assert mem_bad.status_code == 404
     assert mem_bad.json() == {"detail": "One or more workspaces not found."}
 
-    # Unknown authorId when creating a comment -> 404
+    # Client-supplied mismatched authorId (unknown or another member) is rejected -> 403
     comment_bad = client.post(
         "/api/v1/tasks/task-1/comments",
         json={"text": "Who wrote this?", "authorId": "m-ghost"},
     )
-    assert comment_bad.status_code == 404
-    assert comment_bad.json() == {"detail": "Author not found."}
+    assert comment_bad.status_code == 403
+    assert comment_bad.json() == {"detail": "Cannot attribute comment to another member."}
 
 
 def test_cascade_deletes_comments_notifications_and_member_set_null(authed_client, db_session_factory):
@@ -86,19 +86,31 @@ def test_cascade_deletes_comments_notifications_and_member_set_null(authed_clien
         assert db.get(Task, task["id"]) is None
         assert db.get(Notification, "n-cascade-test") is None
 
-    # Deleting a member who authored a comment sets Comment.author_id to NULL safely
+    # Attempting to attribute a comment to an orphan placeholder member is rejected -> 403;
+    # Deleting a member who legitimately authored a comment sets Comment.author_id to NULL safely
     temp_member = client.post(
         "/api/v1/members",
         json={"name": "Temp Commenter", "email": "tempc@orbitflow.com"},
     ).json()
-    temp_comment = client.post(
+    spoof_orphan = client.post(
         "/api/v1/tasks/task-1/comments",
         json={"text": "Comment before removal", "authorId": temp_member["id"]},
-    ).json()
+    )
+    assert spoof_orphan.status_code == 403
+
+    with db_session_factory() as db:
+        temp_comment = Comment(
+            id="c-temp-cascade",
+            task_id="task-1",
+            author_id=temp_member["id"],
+            text="Comment before removal",
+        )
+        db.add(temp_comment)
+        db.commit()
     assert client.delete(f"/api/v1/members/{temp_member['id']}").status_code == 204
 
     with db_session_factory() as db:
-        stored_comment = db.get(Comment, temp_comment["id"])
+        stored_comment = db.get(Comment, "c-temp-cascade")
         assert stored_comment is not None
         assert stored_comment.author_id is None
 
