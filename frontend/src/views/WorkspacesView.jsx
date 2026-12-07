@@ -12,7 +12,8 @@ export default function WorkspacesView() {
     canManageWorkspace,
     canDeleteWorkspace,
     refreshWorkspaceMembers,
-    sendWorkspaceEmailInvitation,
+    lookupWorkspaceMember,
+    addWorkspaceMember,
     updateWorkspaceMemberRole,
     removeWorkspaceMember,
     addWorkspace,
@@ -26,7 +27,10 @@ export default function WorkspacesView() {
   const [openMenuId, setOpenMenuId] = useState(null)
   const [modalMode, setModalMode] = useState(null) // null | { type: 'create' } | { type: 'edit', workspace }
   const [membersModalWsId, setMembersModalWsId] = useState(null)
-  const [inviteEmail, setInviteEmail] = useState('')
+  const [lookupEmail, setLookupEmail] = useState('')
+  const [lookupResult, setLookupResult] = useState(null)
+  const [lookupError, setLookupError] = useState('')
+  const [lookupBusy, setLookupBusy] = useState(false)
   const [memberActionBusy, setMemberActionBusy] = useState(false)
   const [confirmDeleteWs, setConfirmDeleteWs] = useState(null)
 
@@ -127,7 +131,9 @@ export default function WorkspacesView() {
 
   const openMembersModal = (ws) => {
     setOpenMenuId(null)
-    setInviteEmail('')
+    setLookupEmail('')
+    setLookupResult(null)
+    setLookupError('')
     setMembersModalWsId(ws.id)
     refreshWorkspaceMembers(ws.id)
   }
@@ -178,17 +184,34 @@ export default function WorkspacesView() {
     }
   }
 
-  const handleEmailInviteSubmit = async (e) => {
+  const handleEmailLookupSubmit = async (e) => {
     e.preventDefault()
-    const cleanEmail = inviteEmail.trim()
+    const cleanEmail = lookupEmail.trim()
     if (!membersModalWs || !cleanEmail) return
+    setLookupBusy(true)
+    setLookupError('')
+    setLookupResult(null)
+    try {
+      const res = await lookupWorkspaceMember(membersModalWs.id, cleanEmail)
+      setLookupResult(res)
+    } catch (err) {
+      setLookupError(err?.message || 'Unable to check OrbitFlow account right now.')
+    } finally {
+      setLookupBusy(false)
+    }
+  }
+
+  const handleConfirmAddMember = async () => {
+    if (!membersModalWs || !lookupResult?.found || lookupResult.alreadyMember) return
     setMemberActionBusy(true)
     try {
-      await sendWorkspaceEmailInvitation(membersModalWs.id, {
-        email: cleanEmail,
+      await addWorkspaceMember(membersModalWs.id, {
+        email: lookupResult.email,
         role: 'Member',
       })
-      setInviteEmail('')
+      setLookupEmail('')
+      setLookupResult(null)
+      setLookupError('')
     } catch {
       // toast already handled in context
     } finally {
@@ -303,22 +326,45 @@ export default function WorkspacesView() {
                   </p>
                 </div>
 
-                <div className="member-avatars">
-                  {visibleMembers.map((member) => {
-                    const palette =
-                      AVATAR_PALETTES[member.paletteIndex % AVATAR_PALETTES.length]
-                    return (
-                      <span
-                        key={member.id}
-                        className="avatar-pill"
-                        style={{ background: palette.bg, color: palette.color }}
-                        title={member.name}
-                      >
-                        {member.initials}
-                      </span>
-                    )
-                  })}
-                  {extraCount > 0 && <span className="extra-members">+{extraCount}</span>}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    marginTop: 'auto',
+                  }}
+                >
+                  <div className="member-avatars" style={{ marginTop: 0 }}>
+                    {visibleMembers.map((member) => {
+                      const palette =
+                        AVATAR_PALETTES[member.paletteIndex % AVATAR_PALETTES.length]
+                      return (
+                        <span
+                          key={member.id}
+                          className="avatar-pill"
+                          style={{ background: palette.bg, color: palette.color }}
+                          title={member.name}
+                        >
+                          {member.initials}
+                        </span>
+                      )
+                    })}
+                    {extraCount > 0 && <span className="extra-members">+{extraCount}</span>}
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      openMembersModal(ws)
+                    }}
+                  >
+                    <i className="fa-solid fa-users"></i>{' '}
+                    {canEditWs ? 'Add Member' : 'Members'}
+                  </button>
                 </div>
 
                 <div
@@ -442,7 +488,7 @@ export default function WorkspacesView() {
               <label>Members</label>
               {modalMode.type === 'create' ? (
                 <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                  You will be added as the workspace Owner. Invite teammates by email after creating the workspace.
+                  You will become the workspace Owner. After creating the workspace, use Add Member to add existing OrbitFlow users by email.
                 </p>
               ) : (
                 <div className="chip-picker">
@@ -561,38 +607,104 @@ export default function WorkspacesView() {
           </div>
 
           {canManageModalWs && (
-            <>
-              <form onSubmit={handleEmailInviteSubmit} style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-color, #e3e8e4)' }}>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label htmlFor="ws-invite-email">Invite by Email (joins as Member)</label>
-                  <input
-                    id="ws-invite-email"
-                    type="email"
-                    className="form-input"
-                    placeholder="teammate@example.com"
-                    value={inviteEmail}
-                    disabled={memberActionBusy}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                  />
-                </div>
-                <div className="modal-footer" style={{ marginTop: 14 }}>
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    onClick={() => setMembersModalWsId(null)}
-                  >
-                    Close
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn-primary"
-                    disabled={!inviteEmail.trim() || memberActionBusy}
-                  >
-                    <i className="fa-regular fa-paper-plane"></i> Send Invitation
-                  </button>
+            <div
+              style={{
+                marginTop: 14,
+                paddingTop: 12,
+                borderTop: '1px solid var(--border-color, #e3e8e4)',
+              }}
+            >
+              <form onSubmit={handleEmailLookupSubmit}>
+                <div className="form-group" style={{ marginBottom: 10 }}>
+                  <label htmlFor="ws-add-member-email">Add Member by Registered Email</label>
+                  <div className="ws-invite-row">
+                    <input
+                      id="ws-add-member-email"
+                      type="email"
+                      className="form-input"
+                      placeholder="teammate@example.com"
+                      value={lookupEmail}
+                      disabled={lookupBusy || memberActionBusy}
+                      onChange={(e) => {
+                        setLookupEmail(e.target.value)
+                        if (lookupResult) setLookupResult(null)
+                        if (lookupError) setLookupError('')
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={!lookupEmail.trim() || lookupBusy || memberActionBusy}
+                    >
+                      <i className="fa-solid fa-magnifying-glass" aria-hidden="true"></i>{' '}
+                      {lookupBusy ? 'Checking...' : 'Add Member'}
+                    </button>
+                  </div>
                 </div>
               </form>
-            </>
+
+              {lookupError && <p className="form-error">{lookupError}</p>}
+
+              {lookupResult && !lookupResult.found && (
+                <div className="readonly-banner" role="status" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <i className="fa-solid fa-circle-info"></i>
+                  <span>{lookupResult.message}</span>
+                </div>
+              )}
+
+              {lookupResult && lookupResult.found && (
+                <div className="ws-member-row" style={{ marginTop: 8 }}>
+                  <div className="ws-member-info">
+                    <span
+                      className="avatar-pill"
+                      style={{
+                        background:
+                          AVATAR_PALETTES[
+                            (lookupResult.paletteIndex || 0) % AVATAR_PALETTES.length
+                          ].bg,
+                        color:
+                          AVATAR_PALETTES[
+                            (lookupResult.paletteIndex || 0) % AVATAR_PALETTES.length
+                          ].color,
+                      }}
+                    >
+                      {lookupResult.initials}
+                    </span>
+                    <div>
+                      <strong>{lookupResult.name}</strong>
+                      <span>
+                        {lookupResult.email} • Default role: Member
+                      </span>
+                    </div>
+                  </div>
+                  <div className="ws-member-actions">
+                    {lookupResult.alreadyMember ? (
+                      <span className="role-pill-sm member">Already a member</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        disabled={memberActionBusy}
+                        onClick={handleConfirmAddMember}
+                      >
+                        <i className="fa-solid fa-user-plus" aria-hidden="true"></i>{' '}
+                        {memberActionBusy ? 'Adding...' : 'Confirm Add'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="modal-footer" style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setMembersModalWsId(null)}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           )}
           {!canManageModalWs && (
             <div className="modal-footer">

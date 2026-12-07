@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.main import create_app
-from app.models import Comment, Notification, Task, Workspace
+from app.models import Comment, Member, Notification, Task, Workspace
 from app.seed import seed_demo_data
 
 
@@ -87,14 +87,22 @@ def test_cascade_deletes_comments_notifications_and_member_set_null(authed_clien
         assert db.get(Notification, "n-cascade-test") is None
 
     # Attempting to attribute a comment to an orphan placeholder member is rejected -> 403;
-    # Deleting a member who legitimately authored a comment sets Comment.author_id to NULL safely
-    temp_member = client.post(
-        "/api/v1/members",
-        json={"name": "Temp Commenter", "email": "tempc@orbitflow.com"},
-    ).json()
+    # Deleting an unlinked member who authored a comment sets Comment.author_id to NULL safely
+    with db_session_factory() as db:
+        temp_member = Member(
+            id="m-temp-cascade",
+            name="Temp Commenter",
+            initials="TC",
+            email="tempc@orbitflow.com",
+            role="Member",
+            palette_index=0,
+        )
+        db.add(temp_member)
+        db.commit()
+    temp_member_id = "m-temp-cascade"
     spoof_orphan = client.post(
         "/api/v1/tasks/task-1/comments",
-        json={"text": "Comment before removal", "authorId": temp_member["id"]},
+        json={"text": "Comment before removal", "authorId": temp_member_id},
     )
     assert spoof_orphan.status_code == 403
 
@@ -102,12 +110,12 @@ def test_cascade_deletes_comments_notifications_and_member_set_null(authed_clien
         temp_comment = Comment(
             id="c-temp-cascade",
             task_id="task-1",
-            author_id=temp_member["id"],
+            author_id=temp_member_id,
             text="Comment before removal",
         )
         db.add(temp_comment)
         db.commit()
-    assert client.delete(f"/api/v1/members/{temp_member['id']}").status_code == 204
+    assert client.delete(f"/api/v1/members/{temp_member_id}").status_code == 204
 
     with db_session_factory() as db:
         stored_comment = db.get(Comment, "c-temp-cascade")

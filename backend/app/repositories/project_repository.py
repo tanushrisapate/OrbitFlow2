@@ -98,6 +98,43 @@ class ProjectRepository(BaseRepository):
     def list_ids_by_workspace(self, workspace_id: str) -> set[str]:
         return set(self.db.scalars(select(Project.id).where(Project.workspace_id == workspace_id)))
 
+    def list_with_workspace(self, project_ids: set[str]) -> list[Project]:
+        """Batch-load projects with parent workspace only (without loading tasks)."""
+        if not project_ids:
+            return []
+        stmt = (
+            select(Project)
+            .options(selectinload(Project.workspace))
+            .where(Project.id.in_(project_ids))
+        )
+        return list(self.db.scalars(stmt))
+
+    def list_with_workspace_and_tasks(self, project_ids: set[str]) -> list[Project]:
+        """Batch-load projects with parent workspace and tasks in one query pass."""
+        if not project_ids:
+            return []
+        stmt = (
+            select(Project)
+            .options(
+                selectinload(Project.workspace),
+                selectinload(Project.tasks),
+            )
+            .where(Project.id.in_(project_ids))
+        )
+        return list(self.db.scalars(stmt))
+
+    def list_memberships_for_projects(self, project_ids: set[str]) -> list[ProjectMember]:
+        """Batch-load ProjectMember rows with Member identities for authorized projects."""
+        if not project_ids:
+            return []
+        stmt = (
+            select(ProjectMember)
+            .options(selectinload(ProjectMember.member))
+            .where(ProjectMember.project_id.in_(project_ids))
+            .order_by(ProjectMember.created_at.asc())
+        )
+        return list(self.db.scalars(stmt))
+
     def list_ids_by_workspaces(self, workspace_ids: set[str]) -> set[str]:
         if not workspace_ids:
             return set()

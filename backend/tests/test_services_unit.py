@@ -123,6 +123,16 @@ class _FakeWorkspaceRepo(_InMemoryRepo):
     def list_by_ids(self, workspace_ids, *, with_members=False):
         return [self.items[wid] for wid in workspace_ids if wid in self.items]
 
+    def delete(self, instance):
+        if hasattr(instance, "workspace_id") and hasattr(instance, "member_id") and not hasattr(instance, "id"):
+            ws = self.items.get(instance.workspace_id)
+            if ws is not None and getattr(ws, "memberships", None) is not None:
+                ws.memberships = [
+                    wm for wm in ws.memberships if wm.member_id != instance.member_id
+                ]
+            return
+        super().delete(instance)
+
     def get_membership(self, workspace_id, member_id):
         ws = self.items.get(workspace_id)
         if ws is None:
@@ -143,13 +153,31 @@ class _FakeWorkspaceRepo(_InMemoryRepo):
         return any(ws.owner_id == member_id for ws in self.items.values())
 
 
+class _FakeUserRepo:
+    def __init__(self, users=None):
+        self.items = {u.id: u for u in (users or [])}
+
+    def get_by_email(self, email):
+        clean = email.strip().lower()
+        for u in self.items.values():
+            if u.email.lower() == clean:
+                return u
+        return None
+
+    def get_by_member_id(self, member_id):
+        for u in self.items.values():
+            if u.member_id == member_id:
+                return u
+        return None
+
+
 class _FakeAuthz:
-    def __init__(self, ws_repo=None, proj_repo=None, task_repo=None, member_repo=None):
+    def __init__(self, ws_repo=None, proj_repo=None, task_repo=None, member_repo=None, user_repo=None):
         self.workspace_repo = ws_repo
         self.project_repo = proj_repo
         self.task_repo = task_repo
         self.member_repo = member_repo
-        self.user_repo = None
+        self.user_repo = user_repo
 
     def require_workspace_access(self, workspace_id, actor_member_id, **_kwargs):
         ws = self.workspace_repo.get_by_id(workspace_id)
@@ -186,6 +214,13 @@ class _FakeAuthz:
         member = self.member_repo.get_by_id(target_member_id)
         if member is None:
             raise NotFoundError("Member not found.")
+        if (
+            self.user_repo is not None
+            and self.user_repo.get_by_member_id(target_member_id) is not None
+        ):
+            raise ForbiddenError(
+                "User accounts cannot be deleted globally; remove them from the workspace instead."
+            )
         return member
 
 
@@ -289,14 +324,39 @@ def test_workspace_project_member_and_analytics_services_unit():
         role="Admin",
         palette_index=0,
     )
-    mem_repo = _FakeMemberRepo({"m-ts": owner})
+    maya = Member(
+        id="m-maya",
+        name="Maya Lin",
+        initials="ML",
+        email="maya@orbitflow.com",
+        role="Member",
+        palette_index=1,
+    )
+    maya_user = SimpleNamespace(
+        id="usr-maya",
+        email="maya@orbitflow.com",
+        full_name="Maya Lin",
+        is_active=True,
+        is_verified=True,
+        member_id="m-maya",
+    )
+    mem_repo = _FakeMemberRepo({"m-ts": owner, "m-maya": maya})
+    user_repo = _FakeUserRepo([maya_user])
     ws_repo = _FakeWorkspaceRepo()
     proj_repo = _FakeProjectRepo()
     task_repo = _FakeTaskRepo()
     act_service = _FakeActivityService(mem_repo)
-    authz = _FakeAuthz(ws_repo=ws_repo, proj_repo=proj_repo, task_repo=task_repo, member_repo=mem_repo)
+    authz = _FakeAuthz(
+        ws_repo=ws_repo,
+        proj_repo=proj_repo,
+        task_repo=task_repo,
+        member_repo=mem_repo,
+        user_repo=user_repo,
+    )
 
-    ws_service = WorkspaceService(ws_repo, proj_repo, act_service, authz=authz)
+    ws_service = WorkspaceService(
+        ws_repo, proj_repo, act_service, authz=authz, member_repo=mem_repo, task_repo=task_repo
+    )
     proj_service = ProjectService(proj_repo, ws_repo, act_service, authz=authz)
     mem_service = MemberService(mem_repo, ws_repo, task_repo, act_service, authz=authz)
     analytics_service = AnalyticsService(task_repo, authz=authz)
@@ -310,12 +370,19 @@ def test_workspace_project_member_and_analytics_services_unit():
         ProjectCreate(workspace_id=ws.id, name="Unit Proj"), actor_member_id="m-ts"
     )
     assert proj.workspace_id == ws.id
+    assert proj.memberships[0].role == "Admin"
 
     member = mem_service.create_member(
         MemberCreate(name="Maya Lin", email="maya@orbitflow.com", workspace_ids=[ws.id]),
         actor_member_id="m-ts",
     )
     assert member.initials == "ML"
+
+    with pytest.raises(BadRequestError):
+        mem_service.create_member(
+            MemberCreate(name="Fake User", email="missing@orbitflow.com", workspace_ids=[ws.id]),
+            actor_member_id="m-ts",
+        )
 
     with pytest.raises(BadRequestError):
         mem_service.delete_member("m-ts", actor_member_id="m-ts")
@@ -354,7 +421,9 @@ def test_workspace_project_member_and_analytics_services_unit():
     assert summary.overdue == 1
     assert summary.completion_rate == 50
 
-    mem_service.delete_member(member.id, actor_member_id="m-ts")
+    with pytest.raises(ForbiddenError):
+        mem_service.delete_member(member.id, actor_member_id="m-ts")
+    ws_service.remove_workspace_member(ws.id, member.id, actor_member_id="m-ts")
     assert task_repo.get_by_id("t-1").assignee_id == "m-ts"
 
     ws_service.delete_workspace(ws.id, actor_member_id="m-ts")

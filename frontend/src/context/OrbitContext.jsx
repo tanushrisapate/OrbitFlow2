@@ -512,12 +512,23 @@ export function OrbitProvider({ children }) {
     [canManageWorkspace, state.workspaces],
   )
 
+  const canCreateProjectInWorkspace = useCallback(
+    (workspaceId) => Boolean(getWorkspaceRole(workspaceId)),
+    [getWorkspaceRole],
+  )
+
+  const canCreateAnyProject = useMemo(
+    () => state.workspaces.some((ws) => canCreateProjectInWorkspace(ws.id)),
+    [canCreateProjectInWorkspace, state.workspaces],
+  )
+
   const getProjectRole = useCallback(
     (projectId) => {
       if (!projectId) return null
       const roster = state.projectMembersByProjectId?.[projectId] || []
       const entry = roster.find((m) => m.memberId === currentUserMember.id)
-      return entry?.role || null
+      if (!entry?.role) return null
+      return entry.role === 'Owner' ? 'Admin' : entry.role
     },
     [currentUserMember.id, state.projectMembersByProjectId],
   )
@@ -525,13 +536,16 @@ export function OrbitProvider({ children }) {
   const canManageProject = useCallback(
     (projectId) => {
       const role = getProjectRole(projectId)
-      return role === 'Owner' || role === 'Admin'
+      return role === 'Admin' || role === 'Owner'
     },
     [getProjectRole],
   )
 
   const canDeleteProject = useCallback(
-    (projectId) => getProjectRole(projectId) === 'Owner',
+    (projectId) => {
+      const role = getProjectRole(projectId)
+      return role === 'Admin' || role === 'Owner'
+    },
     [getProjectRole],
   )
 
@@ -620,6 +634,21 @@ export function OrbitProvider({ children }) {
       setProjectFilterState(nextVal)
       const qs = nextVal === 'all' ? '' : `?projectId=${encodeURIComponent(nextVal)}`
       navigate(`/tasks${qs}`)
+    },
+    [navigate],
+  )
+
+  const openTasksWithFilter = useCallback(
+    ({ projectId = 'all', assignee = 'all', due = 'all', taskId = null } = {}) => {
+      const nextProj = projectId || 'all'
+      setProjectFilterState(nextProj)
+      const params = new URLSearchParams()
+      if (nextProj !== 'all') params.set('projectId', nextProj)
+      if (assignee && assignee !== 'all') params.set('assignee', assignee)
+      if (due && due !== 'all') params.set('due', due)
+      if (taskId) params.set('taskId', taskId)
+      const qs = params.toString()
+      navigate(`/tasks${qs ? `?${qs}` : ''}`)
     },
     [navigate],
   )
@@ -821,60 +850,64 @@ export function OrbitProvider({ children }) {
     ],
   )
 
-  const inviteWorkspaceMember = useCallback(
-    async (workspaceId, { memberId, role = 'Member' }) => {
+  const lookupWorkspaceMember = useCallback(async (workspaceId, email) => {
+    return orbitApi.lookupWorkspaceMember(workspaceId, email)
+  }, [])
+
+  const addWorkspaceMember = useCallback(
+    async (workspaceId, { email, memberId, role = 'Member' }) => {
       if (apiConnectedRef.current) {
         try {
-          const added = await orbitApi.inviteWorkspaceMember(workspaceId, { memberId, role })
-          setState((prev) => ({
-            ...prev,
-            workspaces: prev.workspaces.map((ws) =>
-              ws.id === workspaceId && !ws.memberIds.includes(memberId)
-                ? { ...ws, memberIds: [...ws.memberIds, memberId] }
-                : ws,
-            ),
-            workspaceMembersByWsId: {
-              ...prev.workspaceMembersByWsId,
-              [workspaceId]: [
-                ...(prev.workspaceMembersByWsId?.[workspaceId] || []).filter(
-                  (m) => m.memberId !== memberId,
-                ),
-                added,
-              ],
-            },
-          }))
+          const added = await orbitApi.addWorkspaceMember(workspaceId, {
+            ...(email ? { email } : {}),
+            ...(memberId ? { memberId } : {}),
+            role,
+          })
+          setState((prev) => {
+            const existsInDirectory = prev.members.some((m) => m.id === added.memberId)
+            const nextMembers = existsInDirectory
+              ? prev.members
+              : [
+                  ...prev.members,
+                  {
+                    id: added.memberId,
+                    name: added.name,
+                    initials: added.initials,
+                    email: added.email,
+                    role: 'Member',
+                    paletteIndex: added.paletteIndex ?? 0,
+                  },
+                ]
+            return {
+              ...prev,
+              members: nextMembers,
+              workspaces: prev.workspaces.map((ws) =>
+                ws.id === workspaceId && !ws.memberIds.includes(added.memberId)
+                  ? { ...ws, memberIds: [...ws.memberIds, added.memberId] }
+                  : ws,
+              ),
+              workspaceMembersByWsId: {
+                ...prev.workspaceMembersByWsId,
+                [workspaceId]: [
+                  ...(prev.workspaceMembersByWsId?.[workspaceId] || []).filter(
+                    (m) => m.memberId !== added.memberId,
+                  ),
+                  added,
+                ],
+              },
+            }
+          })
           syncActivities()
           pushToast(`Added ${added.name} as ${added.role}`)
           return added
         } catch (err) {
-          pushToast(err.message || 'Failed to invite workspace member', 'error')
+          pushToast(err.message || 'Failed to add workspace member', 'error')
           throw err
         }
       }
       return null
     },
     [pushToast, syncActivities],
-  )
-
-  const sendWorkspaceEmailInvitation = useCallback(
-    async (workspaceId, { email, role = 'Member' }) => {
-      const res = await orbitApi.sendWorkspaceInvitation(workspaceId, { email, role })
-      pushToast(res?.detail || 'Workspace invitation sent', 'info')
-      return res
-    },
-    [pushToast],
-  )
-
-  const acceptWorkspaceInvitation = useCallback(
-    async (token) => {
-      const membership = await orbitApi.acceptWorkspaceInvitation(token)
-      if (authUser) {
-        await hydrateAuthenticatedSession(authUser)
-      }
-      pushToast('Joined workspace successfully')
-      return membership
-    },
-    [authUser, hydrateAuthenticatedSession, pushToast],
   )
 
   const updateWorkspaceMemberRole = useCallback(
@@ -908,20 +941,37 @@ export function OrbitProvider({ children }) {
       if (apiConnectedRef.current) {
         try {
           await orbitApi.removeWorkspaceMember(workspaceId, memberId)
-          setState((prev) => ({
-            ...prev,
-            workspaces: prev.workspaces.map((ws) =>
-              ws.id === workspaceId
-                ? { ...ws, memberIds: ws.memberIds.filter((id) => id !== memberId) }
-                : ws,
-            ),
-            workspaceMembersByWsId: {
-              ...prev.workspaceMembersByWsId,
-              [workspaceId]: (prev.workspaceMembersByWsId?.[workspaceId] || []).filter(
-                (m) => m.memberId !== memberId,
+          setState((prev) => {
+            const wsProjectIds = new Set(
+              prev.projects.filter((p) => p.workspaceId === workspaceId).map((p) => p.id),
+            )
+            const nextProjMembers = { ...prev.projectMembersByProjectId }
+            wsProjectIds.forEach((pid) => {
+              if (nextProjMembers[pid]) {
+                nextProjMembers[pid] = nextProjMembers[pid].filter((m) => m.memberId !== memberId)
+              }
+            })
+            return {
+              ...prev,
+              workspaces: prev.workspaces.map((ws) =>
+                ws.id === workspaceId
+                  ? { ...ws, memberIds: ws.memberIds.filter((id) => id !== memberId) }
+                  : ws,
               ),
-            },
-          }))
+              workspaceMembersByWsId: {
+                ...prev.workspaceMembersByWsId,
+                [workspaceId]: (prev.workspaceMembersByWsId?.[workspaceId] || []).filter(
+                  (m) => m.memberId !== memberId,
+                ),
+              },
+              projects: prev.projects.map((p) =>
+                wsProjectIds.has(p.id)
+                  ? { ...p, memberIds: (p.memberIds || []).filter((id) => id !== memberId) }
+                  : p,
+              ),
+              projectMembersByProjectId: nextProjMembers,
+            }
+          })
           syncActivities()
           pushToast('Member removed from workspace', 'info')
         } catch (err) {
@@ -958,11 +1008,11 @@ export function OrbitProvider({ children }) {
             variant: payload.variant || 'green',
             memberIds: requestedMemberIds,
           })
-          const ownerMembership = {
+          const adminMembership = {
             id: makeId('pm'),
             projectId: created.id,
             memberId: currentUserMember.id,
-            role: 'Owner',
+            role: 'Admin',
             name: currentUserMember.name,
             initials: currentUserMember.initials,
             email: currentUserMember.email,
@@ -976,7 +1026,7 @@ export function OrbitProvider({ children }) {
               [created.id]:
                 prev.projectMembersByProjectId?.[created.id]?.length > 0
                   ? prev.projectMembersByProjectId[created.id]
-                  : [ownerMembership],
+                  : [adminMembership],
             },
           }))
           await Promise.all([refreshProjectMembers(created.id), syncActivities()])
@@ -1860,6 +1910,8 @@ export function OrbitProvider({ children }) {
     canManageWorkspace,
     canDeleteWorkspace,
     canManageAnyWorkspace,
+    canCreateProjectInWorkspace,
+    canCreateAnyProject,
     getProjectRole,
     canManageProject,
     canDeleteProject,
@@ -1869,9 +1921,8 @@ export function OrbitProvider({ children }) {
     isAnyWorkspaceOwner,
     canManageTeamMember,
     refreshWorkspaceMembers,
-    inviteWorkspaceMember,
-    sendWorkspaceEmailInvitation,
-    acceptWorkspaceInvitation,
+    lookupWorkspaceMember,
+    addWorkspaceMember,
     updateWorkspaceMemberRole,
     removeWorkspaceMember,
     refreshProjectMembers,
@@ -1887,6 +1938,7 @@ export function OrbitProvider({ children }) {
     setSelectedProjectFilter,
     openWorkspaceProjects,
     openProjectTasks,
+    openTasksWithFilter,
     addWorkspace,
     updateWorkspace,
     deleteWorkspace,

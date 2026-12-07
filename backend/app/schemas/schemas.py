@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 ThemeId = Literal["product", "ai", "hackathon", "research", "placement", "personal"]
@@ -12,8 +12,8 @@ TaskPriority = Literal["high", "medium", "low"]
 MemberRole = Literal["Admin", "Member"]
 WorkspaceRole = Literal["Owner", "Admin", "Member"]
 WorkspaceMemberAssignRole = Literal["Admin", "Member"]
-ProjectRole = Literal["Owner", "Admin", "Member", "Viewer"]
-ProjectMemberAssignRole = Literal["Admin", "Member", "Viewer"]
+ProjectRole = Literal["Admin", "Member", "Owner", "Viewer"]
+ProjectMemberAssignRole = Literal["Admin", "Member"]
 DefaultView = Literal["kanban", "list"]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -90,12 +90,7 @@ class WorkspaceResponse(CamelModel):
 WorkspaceOut = WorkspaceResponse
 
 
-class WorkspaceMemberInviteRequest(CamelModel):
-    member_id: str = Field(..., min_length=1, max_length=64)
-    role: WorkspaceMemberAssignRole = "Member"
-
-
-class WorkspaceEmailInviteRequest(CamelModel):
+class WorkspaceMemberLookupRequest(CamelModel):
     model_config = ConfigDict(
         extra="forbid",
         from_attributes=True,
@@ -104,10 +99,21 @@ class WorkspaceEmailInviteRequest(CamelModel):
     )
 
     email: EmailStr
-    role: Literal["Member"] = "Member"
 
 
-class WorkspaceInvitationAcceptRequest(CamelModel):
+class WorkspaceMemberLookupResponse(CamelModel):
+    found: bool
+    email: str
+    member_id: str | None = None
+    name: str | None = None
+    initials: str | None = None
+    palette_index: int = 0
+    already_member: bool = False
+    verified: bool = True
+    message: str
+
+
+class WorkspaceMemberInviteRequest(CamelModel):
     model_config = ConfigDict(
         extra="forbid",
         from_attributes=True,
@@ -115,12 +121,18 @@ class WorkspaceInvitationAcceptRequest(CamelModel):
         alias_generator=to_camel,
     )
 
-    token: str = Field(..., min_length=1, max_length=512)
+    email: EmailStr | None = None
+    member_id: str | None = Field(default=None, min_length=1, max_length=64)
+    role: WorkspaceMemberAssignRole = "Member"
 
-    @field_validator("token")
-    @classmethod
-    def validate_token(cls, v: str) -> str:
-        return _strip_required(v, "Invitation token")
+    @model_validator(mode="after")
+    def validate_target_identifier(self) -> "WorkspaceMemberInviteRequest":
+        if self.email is None and not self.member_id:
+            raise ValueError("Provide an email address or memberId to add a workspace member.")
+        return self
+
+
+WorkspaceMemberAddRequest = WorkspaceMemberInviteRequest
 
 
 class WorkspaceMemberRoleUpdate(CamelModel):
@@ -337,6 +349,65 @@ class ActivityOut(CamelModel):
     created_at: datetime
 
 
+# --- Dashboard ---
+DashboardTaskFilter = Literal["all", "today", "upcoming", "overdue"]
+
+
+class DashboardSummaryOut(CamelModel):
+    my_tasks: int
+    due_today: int
+    overdue: int
+    upcoming: int
+    accessible_projects_count: int
+    accessible_workspaces_count: int
+    reference_date: str
+
+
+class DashboardTaskOut(CamelModel):
+    id: str
+    title: str
+    status: TaskStatus
+    priority: TaskPriority
+    due_date: str
+    project_id: str
+    project_name: str
+    workspace_id: str
+    workspace_name: str
+    is_overdue: bool
+    created_at: datetime
+    completed_at: datetime | None = None
+
+
+class DashboardProjectOut(CamelModel):
+    id: str
+    name: str
+    description: str
+    symbol: str
+    variant: str
+    workspace_id: str
+    workspace_name: str
+    total_tasks: int
+    completed_tasks: int
+    my_tasks_count: int
+    completion_percentage: int
+    next_deadline: str | None = None
+
+
+class DashboardActivityOut(CamelModel):
+    id: str
+    type: str
+    actor_id: str | None
+    actor_name: str
+    actor_initials: str
+    workspace_id: str | None = None
+    project_id: str | None = None
+    project_name: str | None = None
+    task_id: str | None = None
+    message: str
+    detail: str | None = None
+    created_at: datetime
+
+
 # --- Analytics ---
 class TrendPoint(CamelModel):
     label: str
@@ -347,11 +418,101 @@ class AnalyticsSummaryOut(CamelModel):
     total: int
     completed: int
     in_progress: int
+    review: int = 0
     todo: int
     pending: int
     overdue: int
     completion_rate: int
+    tasks_completed: int = 0
+    missing_completed_at_count: int = 0
+    avg_completion_hours: float | None = None
+    avg_completion_sample_size: int = 0
+    tasks_with_due_date: int = 0
+    overdue_rate: int = 0
+    period: str = "month"
+    start_date: str = ""
+    end_date: str = ""
+    overdue_scope_mode: Literal["current_state"] = "current_state"
     trend: list[TrendPoint]
+
+
+class CompletionTrendOut(CamelModel):
+    grouping: Literal["daily", "weekly", "monthly"]
+    start_date: str
+    end_date: str
+    total_completed: int
+    missing_completed_at_count: int = 0
+    scope_mode: Literal["activity_in_period"] = "activity_in_period"
+    points: list[TrendPoint]
+
+
+class StatusDistributionItem(CamelModel):
+    status: TaskStatus
+    label: str
+    count: int
+    percentage: int
+
+
+class TaskDistributionOut(CamelModel):
+    total: int
+    scope_mode: Literal["period_scope"] = "period_scope"
+    statuses: list[StatusDistributionItem]
+
+
+class ProjectPerformanceItem(CamelModel):
+    project_id: str
+    project_name: str
+    workspace_name: str
+    total_tasks: int
+    completed_tasks: int
+    pending_tasks: int
+    overdue_tasks: int
+    completion_percentage: int
+
+
+class ProjectPerformanceOut(CamelModel):
+    sort_by: str
+    scope_mode: Literal["period_scope"] = "period_scope"
+    items: list[ProjectPerformanceItem]
+
+
+class MemberWorkloadItem(CamelModel):
+    member_id: str
+    name: str
+    initials: str
+    palette_index: int
+    assigned_tasks: int
+    completed_tasks: int
+    pending_tasks: int
+    overdue_tasks: int
+    completion_percentage: int
+
+
+class MemberWorkloadOut(CamelModel):
+    scope_mode: Literal["period_scope"] = "period_scope"
+    items: list[MemberWorkloadItem]
+
+
+class OverdueBucketOut(CamelModel):
+    bucket: str
+    label: str
+    count: int
+
+
+class OverdueProjectItem(CamelModel):
+    project_id: str
+    project_name: str
+    days_1_to_3: int
+    days_4_to_7: int
+    days_over_7: int
+    total_overdue: int
+
+
+class OverdueAnalysisOut(CamelModel):
+    total_overdue: int
+    scope_mode: Literal["current_state"] = "current_state"
+    by_duration: list[OverdueBucketOut]
+    by_project: list[OverdueProjectItem]
 
 
 # --- Notifications ---

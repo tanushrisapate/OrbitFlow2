@@ -3,54 +3,64 @@ def test_health_endpoints(client):
     assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_members_crud_uniqueness_and_task_reassignment(authed_client):
-    client = authed_client
-    # Create member
-    res = client.post(
+def test_members_crud_uniqueness_and_task_reassignment(client, auth_headers_factory):
+    owner_h = auth_headers_factory("tanushri@orbitflow.com", "Tanushri Sapate")
+    kabir_h = auth_headers_factory("kabir@orbitflow.com", "Kabir Mehta")
+    kabir_me = client.get("/api/v1/auth/me", headers=kabir_h).json()
+    kabir_id = kabir_me["memberId"]
+
+    # Unregistered email cannot create a fake member or incomplete membership
+    fake_res = client.post(
         "/api/v1/members",
         json={
-            "name": "Kabir Mehta",
-            "email": "kabir@orbitflow.com",
-            "role": "Member",
+            "name": "Fake Person",
+            "email": "unregistered.fake@orbitflow.com",
             "workspaceIds": ["ws-product"],
         },
+        headers=owner_h,
     )
-    assert res.status_code == 201
-    member = res.json()
-    assert member["initials"] == "KM"
+    assert fake_res.status_code == 400
 
-    # Duplicate email (case-insensitive) -> 400
+    # Add registered user Kabir to ws-product by email (case-insensitive) -> Member role by default
+    added_res = client.post(
+        "/api/v1/workspaces/ws-product/members",
+        json={"email": "KABIR@orbitflow.com"},
+        headers=owner_h,
+    )
+    assert added_res.status_code == 201
+    added = added_res.json()
+    assert added["memberId"] == kabir_id
+    assert added["initials"] == "KM"
+    assert added["role"] == "Member"
+
+    # Duplicate workspace membership prevented (409)
     dup = client.post(
-        "/api/v1/members",
-        json={"name": "Kabir Copy", "email": "KABIR@orbitflow.com"},
+        "/api/v1/workspaces/ws-product/members",
+        json={"email": "kabir@orbitflow.com"},
+        headers=owner_h,
     )
-    assert dup.status_code == 400
+    assert dup.status_code == 409
 
-    # Filter & search members
-    admins = client.get("/api/v1/members", params={"role": "Admin"}).json()
-    assert all(m["role"] == "Admin" for m in admins)
-    search = client.get("/api/v1/members", params={"q": "Kabir"}).json()
-    assert [m["id"] for m in search] == [member["id"]]
+    # Search visible directory
+    search = client.get("/api/v1/members", params={"q": "Kabir"}, headers=owner_h).json()
+    assert [m["id"] for m in search] == [kabir_id]
 
-    # Rename updates initials
-    renamed = client.patch(
-        f"/api/v1/members/{member['id']}", json={"name": "Kabir Rao", "role": "Admin"}
-    ).json()
-    assert renamed["initials"] == "KR"
-    assert renamed["role"] == "Admin"
-
-    # Assign task -> delete member -> task reassigned to owner m-ts
+    # Assign task -> remove Kabir from ws-product -> task reassigned to project Admin m-ts, account stays intact
     task = client.post(
         "/api/v1/tasks",
-        json={"projectId": "proj-orbitflow", "title": "Member Owned Task", "assigneeId": member["id"]},
+        json={"projectId": "proj-orbitflow", "title": "Member Owned Task", "assigneeId": kabir_id},
+        headers=owner_h,
     ).json()
-    assert client.delete(f"/api/v1/members/{member['id']}").status_code == 204
-    assert client.get(f"/api/v1/members/{member['id']}").status_code == 404
-    reassigned = client.get(f"/api/v1/tasks/{task['id']}").json()
+    assert (
+        client.delete(f"/api/v1/workspaces/ws-product/members/{kabir_id}", headers=owner_h).status_code
+        == 204
+    )
+    reassigned = client.get(f"/api/v1/tasks/{task['id']}", headers=owner_h).json()
     assert reassigned["assigneeId"] == "m-ts"
+    assert client.get("/api/v1/auth/me", headers=kabir_h).status_code == 200
 
     # Owner cannot be deleted
-    assert client.delete("/api/v1/members/m-ts").status_code == 400
+    assert client.delete("/api/v1/members/m-ts", headers=owner_h).status_code == 400
 
 
 def test_activity_feed_records_mutations_and_filters(authed_client):

@@ -131,14 +131,13 @@ class ProjectService:
     def create_project(
         self, payload: ProjectCreate, *, actor_member_id: str | None = None
     ) -> Project:
-        """Create a project linked to an existing workspace (Workspace Owner/Admin only)."""
+        """Create a project inside a workspace the actor belongs to; creator becomes Project Admin."""
         actor_id, authz = require_actor_authz(
             actor_member_id, self.authz, action="create a project"
         )
         authz.require_workspace_access(
             payload.workspace_id,
             actor_id,
-            allowed_roles=WORKSPACE_MANAGE_ROLES,
         )
 
         owner_id = actor_id
@@ -156,7 +155,7 @@ class ProjectService:
                 project_id=proj_id,
                 member_id=member.id,
                 member=member,
-                role="Owner" if member.id == owner_id else "Member",
+                role="Admin" if member.id == owner_id else "Member",
             )
             for member in members
         ]
@@ -230,11 +229,13 @@ class ProjectService:
             self._ensure_members_in_workspace(target_workspace_id, list(resolved_ids))
 
             existing_by_member = {pm.member_id: pm for pm in project.memberships}
-            for pm in existing_by_member.values():
-                if pm.role == "Owner" and pm.member_id not in resolved_ids:
-                    raise BadRequestError(
-                        "Cannot remove a project owner from project members."
-                    )
+            remaining_admins = [
+                pm
+                for pm in project.memberships
+                if pm.member_id in resolved_ids and pm.role in ("Admin", "Owner")
+            ]
+            if not remaining_admins:
+                raise BadRequestError("Project must retain at least one Admin.")
 
             for pm in list(project.memberships):
                 if pm.member_id not in resolved_ids:
@@ -307,7 +308,7 @@ class ProjectService:
         *,
         actor_member_id: str | None = None,
     ) -> ProjectMemberResponse:
-        """Add an existing workspace member to a project with Admin, Member, or Viewer role."""
+        """Add an existing workspace member to a project with Admin or Member role."""
         actor_id, authz = require_actor_authz(
             actor_member_id, self.authz, action="add project members"
         )
@@ -358,6 +359,10 @@ class ProjectService:
         self.project_repo.refresh(pm)
         return self._to_member_response(pm)
 
+    @staticmethod
+    def _admin_count(memberships: list[ProjectMember]) -> int:
+        return sum(1 for pm in memberships if pm.role in ("Admin", "Owner"))
+
     def update_project_member_role(
         self,
         project_id: str,
@@ -366,20 +371,24 @@ class ProjectService:
         *,
         actor_member_id: str | None = None,
     ) -> ProjectMemberResponse:
-        """Update a non-owner member's role within this project only."""
+        """Update a member's role within this project while ensuring an Admin remains."""
         actor_id, authz = require_actor_authz(
             actor_member_id, self.authz, action="update project member roles"
         )
-        authz.require_project_access(
-            project_id, actor_id, allowed_roles=PROJECT_MANAGE_ROLES
+        project = authz.require_project_access(
+            project_id,
+            actor_id,
+            allowed_roles=PROJECT_MANAGE_ROLES,
+            with_members=True,
         )
 
         pm = self.project_repo.get_membership(project_id, target_member_id)
         if pm is None:
             raise NotFoundError("Project member not found.")
 
-        if pm.role == "Owner":
-            raise BadRequestError("Cannot change a project owner's role.")
+        if pm.role in ("Admin", "Owner") and payload.role != "Admin":
+            if self._admin_count(list(project.memberships)) <= 1:
+                raise BadRequestError("Project must retain at least one Admin.")
 
         pm.role = payload.role
         self.project_repo.commit()
@@ -393,7 +402,7 @@ class ProjectService:
         *,
         actor_member_id: str | None = None,
     ) -> None:
-        """Remove a non-owner member from a project (Owner/Admin only)."""
+        """Remove a project member (Project Admin only) while ensuring an Admin remains."""
         actor_id, authz = require_actor_authz(
             actor_member_id, self.authz, action="remove project members"
         )
@@ -408,8 +417,8 @@ class ProjectService:
         if pm is None:
             raise NotFoundError("Project member not found.")
 
-        if pm.role == "Owner":
-            raise BadRequestError("Cannot remove a project owner.")
+        if pm.role in ("Admin", "Owner") and self._admin_count(list(project.memberships)) <= 1:
+            raise BadRequestError("Project must retain at least one Admin.")
 
         member_name = pm.member.name if pm.member is not None else target_member_id
         self._reassign_project_tasks(project, target_member_id, actor_id)
@@ -426,11 +435,12 @@ class ProjectService:
 
     def _to_member_response(self, pm: ProjectMember) -> ProjectMemberResponse:
         member = pm.member
+        role = "Admin" if pm.role == "Owner" else pm.role
         return ProjectMemberResponse(
             id=pm.id,
             project_id=pm.project_id,
             member_id=pm.member_id,
-            role=pm.role,
+            role=role,
             name=member.name if member else "",
             initials=member.initials if member else "",
             email=member.email if member else "",

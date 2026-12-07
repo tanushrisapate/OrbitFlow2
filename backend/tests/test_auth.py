@@ -332,21 +332,14 @@ def test_user_multi_workspace_membership_and_member_deletion_isolation(
     reg = _register_verify_login(client, "Elena Roy", "elena@orbitflow.com", "ElenaPassword123!")
     member_id = reg["user"]["memberId"]
 
-    # User's member profile can join multiple workspaces via consent-based invitations
+    # User's member profile can join multiple workspaces via email-based direct addition
     for ws_id in ("ws-product", "ws-ai"):
-        inv_res = client.post(
-            f"/api/v1/workspaces/{ws_id}/invitations",
+        add_res = client.post(
+            f"/api/v1/workspaces/{ws_id}/members",
             json={"email": "elena@orbitflow.com", "role": "Member"},
             headers=owner_h,
         )
-        assert inv_res.status_code == 202
-        inv_token = _extract_token(client, "elena@orbitflow.com")
-        acc_res = client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": inv_token},
-            headers={"Authorization": f"Bearer {reg['accessToken']}"},
-        )
-        assert acc_res.status_code == 200
+        assert add_res.status_code == 201
         ws = client.get(f"/api/v1/workspaces/{ws_id}", headers=owner_h).json()
         assert member_id in ws["memberIds"]
 

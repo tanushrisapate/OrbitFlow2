@@ -9,7 +9,6 @@ import {
 } from 'react-router-dom'
 import AuthScreen from './components/AuthScreen'
 import {
-  AcceptWorkspaceInviteView,
   ForgotPasswordView,
   ResendVerificationView,
   ResetPasswordView,
@@ -204,7 +203,6 @@ function OrbitFlowRoutes() {
         <Route path="/reset-password" element={<ResetPasswordView />} />
 
         <Route element={<ProtectedRoute />}>
-          <Route path="/accept-invite" element={<AcceptWorkspaceInviteView />} />
           <Route path="/dashboard" element={<DashboardView />} />
           <Route path="/workspaces" element={<WorkspacesView />} />
           <Route path="/projects" element={<ProjectsView />} />

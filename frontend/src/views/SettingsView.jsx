@@ -17,10 +17,17 @@ export default function SettingsView() {
 
   const canResetDemo =
     import.meta.env.DEV && isAnyWorkspaceOwner(currentUserMember.id)
+  const hasMembershipContext = state.workspaces.length > 0
 
   const userName = draft.userName ?? state.settings.userName
   const userEmail = draft.userEmail ?? state.settings.userEmail
-  const userRole = draft.userRole ?? state.settings.userRole
+  const userRole =
+    draft.userRole ??
+    (state.settings.userRole &&
+    state.settings.userRole !== 'Workspace Owner' &&
+    state.settings.userRole !== 'Admin'
+      ? state.settings.userRole
+      : '')
 
   const handleReset = () => {
     resetDemoData()
@@ -47,7 +54,7 @@ export default function SettingsView() {
     updateSettings({
       userName: userName.trim(),
       userEmail: userEmail.trim(),
-      userRole: userRole.trim() || 'Workspace Owner',
+      ...(userRole.trim() ? { userRole: userRole.trim() } : { userRole: 'Member' }),
     })
     setDraft({})
   }
@@ -93,12 +100,22 @@ export default function SettingsView() {
               {errors.userEmail && <p className="form-error">{errors.userEmail}</p>}
             </div>
 
+            {hasMembershipContext && (
+              <div className="form-group">
+                <label>Account Membership</label>
+                <div>
+                  <span className="role-pill-sm member">Member</span>
+                </div>
+              </div>
+            )}
+
             <div className="form-group">
-              <label htmlFor="set-role">Title / Role</label>
+              <label htmlFor="set-role">Display Title</label>
               <input
                 id="set-role"
                 className="form-input"
                 type="text"
+                placeholder="e.g., Member or Software Engineer"
                 value={userRole}
                 onChange={(e) => setDraft((prev) => ({ ...prev, userRole: e.target.value }))}
               />

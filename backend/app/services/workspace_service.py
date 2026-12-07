@@ -1,22 +1,13 @@
-from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from app.core.config import get_settings
-from app.core.exceptions import (
-    BadRequestError,
-    ForbiddenError,
-    NotFoundError,
-    ServiceUnavailableError,
-)
-from app.core.security import generate_refresh_token, hash_token
-from app.models import User, Workspace, WorkspaceInvitation, WorkspaceMember
+from app.core.exceptions import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from app.models import Member, User, Workspace, WorkspaceMember
 from app.repositories import MemberRepository, ProjectRepository, TaskRepository, WorkspaceRepository
 from app.schemas import (
-    MessageResponse,
     WorkspaceCreate,
-    WorkspaceEmailInviteRequest,
-    WorkspaceInvitationAcceptRequest,
     WorkspaceMemberInviteRequest,
+    WorkspaceMemberLookupRequest,
+    WorkspaceMemberLookupResponse,
     WorkspaceMemberResponse,
     WorkspaceMemberRoleUpdate,
     WorkspaceUpdate,
@@ -30,17 +21,10 @@ from app.services.authorization_service import (
     require_actor_authz,
     select_project_replacement_assignee,
 )
-from app.services.email_service import EmailDeliveryError, EmailService
+from app.services.email_service import EmailService
 
 WorkspaceSortBy = Literal["recent", "name"]
 SortOrder = Literal["asc", "desc"]
-WORKSPACE_INVITATION_EXPIRE_HOURS = 72
-
-
-def _ensure_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 class WorkspaceService:
@@ -108,7 +92,7 @@ class WorkspaceService:
         for mid in member_ids:
             if mid not in allowed:
                 raise ForbiddenError(
-                    "Cannot add members directly to a workspace without their consent. Send a workspace email invitation instead."
+                    "Add members individually through the workspace Members section using their registered email."
                 )
 
     def _reassign_workspace_tasks_from_removed_member(
@@ -285,6 +269,155 @@ class WorkspaceService:
         memberships = self.workspace_repo.list_memberships(workspace_id)
         return [self._to_member_response(ws, wm) for wm in memberships]
 
+    def _resolve_registered_account(
+        self,
+        authz: AuthorizationService,
+        *,
+        email: str | None = None,
+        member_id: str | None = None,
+    ) -> tuple[User | None, Member | None, str]:
+        """Resolve an active, verified OrbitFlow account and linked Member without creating placeholders."""
+        user_repo = getattr(authz, "user_repo", None)
+        if user_repo is None or self.member_repo is None:
+            return None, None, "Account lookup service is unavailable."
+
+        clean_email = str(email).strip().lower() if email is not None else ""
+        user: User | None = None
+        if clean_email:
+            user = user_repo.get_by_email(clean_email)
+        elif member_id:
+            user = user_repo.get_by_member_id(member_id)
+
+        if user is None or not user.is_active:
+            return (
+                None,
+                None,
+                "No OrbitFlow account was found for that email. Ask the user to register for OrbitFlow first.",
+            )
+        if not user.is_verified or not user.member_id:
+            return (
+                user,
+                None,
+                "This OrbitFlow account must complete email verification before joining a workspace.",
+            )
+
+        member = self.member_repo.get_by_id(user.member_id)
+        if member is None:
+            return (
+                None,
+                None,
+                "No OrbitFlow account was found for that email. Ask the user to register for OrbitFlow first.",
+            )
+        return user, member, ""
+
+    def lookup_workspace_member(
+        self,
+        workspace_id: str,
+        payload: WorkspaceMemberLookupRequest,
+        *,
+        actor_member_id: str | None = None,
+    ) -> WorkspaceMemberLookupResponse:
+        """Check whether an email belongs to an existing registered OrbitFlow account."""
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="look up workspace members"
+        )
+        ws, _ = authz.require_workspace_access(
+            workspace_id, actor_id, allowed_roles=WORKSPACE_MANAGE_ROLES
+        )
+
+        clean_email = str(payload.email).strip().lower()
+        user, member, status_msg = self._resolve_registered_account(
+            authz, email=clean_email
+        )
+        if user is None:
+            return WorkspaceMemberLookupResponse(
+                found=False,
+                email=clean_email,
+                already_member=False,
+                verified=True,
+                message=status_msg,
+            )
+        if member is None:
+            return WorkspaceMemberLookupResponse(
+                found=False,
+                email=user.email,
+                already_member=False,
+                verified=False,
+                message=status_msg,
+            )
+
+        already_member = self.workspace_repo.get_membership(ws.id, member.id) is not None
+        return WorkspaceMemberLookupResponse(
+            found=True,
+            email=user.email,
+            member_id=member.id,
+            name=user.full_name,
+            initials=member.initials,
+            palette_index=member.palette_index,
+            already_member=already_member,
+            verified=True,
+            message=(
+                "This user is already a member of this workspace."
+                if already_member
+                else "OrbitFlow account found. Ready to add as Member."
+            ),
+        )
+
+    def add_workspace_member(
+        self,
+        workspace_id: str,
+        payload: WorkspaceMemberInviteRequest,
+        *,
+        actor_member_id: str | None = None,
+    ) -> WorkspaceMemberResponse:
+        """Add an existing verified OrbitFlow user to a workspace (Member role by default)."""
+        actor_id, authz = require_actor_authz(
+            actor_member_id, self.authz, action="add workspace members"
+        )
+        ws, _ = authz.require_workspace_access(
+            workspace_id, actor_id, allowed_roles=WORKSPACE_MANAGE_ROLES
+        )
+
+        user, member, status_msg = self._resolve_registered_account(
+            authz,
+            email=str(payload.email) if payload.email is not None else None,
+            member_id=payload.member_id,
+        )
+        if user is None:
+            raise NotFoundError(status_msg)
+        if member is None:
+            raise BadRequestError(status_msg)
+
+        if self.workspace_repo.get_membership(ws.id, member.id) is not None:
+            raise ConflictError("User is already a member of this workspace.")
+
+        wm = WorkspaceMember(
+            workspace_id=ws.id,
+            member_id=member.id,
+            member=member,
+            role=payload.role,
+        )
+        self.workspace_repo.add(wm)
+        self.activity_service.record_activity(
+            activity_type="member",
+            actor_id=actor_id,
+            workspace_id=ws.id,
+            message=f"added {member.name} to workspace as {payload.role}",
+            detail=ws.name,
+        )
+        if hasattr(self.activity_service, "notify_recipients"):
+            actor_name = self.activity_service.get_actor_name(actor_id)
+            self.activity_service.notify_recipients(
+                recipient_ids=[member.id],
+                actor_id=actor_id,
+                title=f'{actor_name} added you to "{ws.name}" as {payload.role}',
+                target_tab="workspaces",
+                project_id=None,
+            )
+        self.workspace_repo.commit()
+        self.workspace_repo.refresh(wm)
+        return self._to_member_response(ws, wm)
+
     def invite_workspace_member(
         self,
         workspace_id: str,
@@ -292,15 +425,8 @@ class WorkspaceService:
         *,
         actor_member_id: str | None = None,
     ) -> WorkspaceMemberResponse:
-        """Reject direct addition of workspace members without their explicit invitation consent."""
-        actor_id, authz = require_actor_authz(
-            actor_member_id, self.authz, action="invite workspace members"
-        )
-        authz.require_workspace_access(
-            workspace_id, actor_id, allowed_roles=WORKSPACE_MANAGE_ROLES
-        )
-        raise ForbiddenError(
-            "Direct addition of workspace members is disabled. Send a workspace email invitation instead."
+        return self.add_workspace_member(
+            workspace_id, payload, actor_member_id=actor_member_id
         )
 
     def update_workspace_member_role(
@@ -370,126 +496,6 @@ class WorkspaceService:
             detail=ws.name,
         )
         self.workspace_repo.commit()
-
-    def send_workspace_email_invitation(
-        self,
-        workspace_id: str,
-        payload: WorkspaceEmailInviteRequest,
-        *,
-        actor_member_id: str | None = None,
-    ) -> MessageResponse:
-        """Issue a signed single-use workspace invitation without leaking email/member existence."""
-        actor_id, authz = require_actor_authz(
-            actor_member_id, self.authz, action="send workspace invitations"
-        )
-        ws, _ = authz.require_workspace_access(
-            workspace_id, actor_id, allowed_roles=WORKSPACE_MANAGE_ROLES
-        )
-
-        if self.email_service is None:
-            raise ServiceUnavailableError("Email delivery is not configured.")
-
-        clean_email = str(payload.email).strip().lower()
-        existing_member = self.member_repo.get_by_email(clean_email) if self.member_repo else None
-        if existing_member is not None and self.workspace_repo.get_membership(ws.id, existing_member.id) is not None:
-            return MessageResponse(
-                detail="If the email address is valid, a workspace invitation has been sent."
-            )
-
-        settings = get_settings()
-        now = datetime.now(timezone.utc)
-        self.workspace_repo.invalidate_pending_invitations(ws.id, clean_email, now)
-        raw_token = generate_refresh_token()
-        inv = WorkspaceInvitation(
-            id=make_id("wsinv"),
-            workspace_id=ws.id,
-            inviter_member_id=actor_member_id,
-            invited_email=clean_email,
-            role="Member",
-            token_hash=hash_token(raw_token),
-            expires_at=now + timedelta(hours=WORKSPACE_INVITATION_EXPIRE_HOURS),
-        )
-        self.workspace_repo.add_invitation(inv)
-        if hasattr(self.workspace_repo, "db"):
-            self.workspace_repo.db.flush()
-
-        base_url = settings.frontend_base_url.rstrip("/")
-        accept_url = f"{base_url}/accept-invite?token={raw_token}"
-        inviter_name = self.activity_service.get_actor_name(actor_member_id)
-        try:
-            self.email_service.send_workspace_invitation_email(
-                to_email=clean_email,
-                workspace_name=ws.name,
-                inviter_name=inviter_name,
-                role="Member",
-                accept_url=accept_url,
-                expires_hours=WORKSPACE_INVITATION_EXPIRE_HOURS,
-            )
-        except EmailDeliveryError as exc:
-            if hasattr(self.workspace_repo, "db"):
-                self.workspace_repo.db.rollback()
-            raise ServiceUnavailableError(
-                "Unable to send workspace invitation right now. Please try again shortly."
-            ) from exc
-
-        self.workspace_repo.commit()
-        return MessageResponse(
-            detail="If the email address is valid, a workspace invitation has been sent."
-        )
-
-    def accept_workspace_invitation(
-        self,
-        payload: WorkspaceInvitationAcceptRequest,
-        *,
-        actor_user: User,
-    ) -> WorkspaceMemberResponse:
-        """Accept a workspace invitation bound to the authenticated user's verified email."""
-        if not actor_user.member_id or self.member_repo is None or self.authz is None:
-            raise ForbiddenError("Authorization context is required to accept workspace invitations.")
-
-        now = datetime.now(timezone.utc)
-        record = self.workspace_repo.get_invitation_by_token_hash(
-            hash_token(payload.token), for_update=True
-        )
-        if record is None or record.accepted_at is not None or record.revoked_at is not None:
-            raise BadRequestError("Workspace invitation is invalid or has already been used.")
-        if _ensure_utc(record.expires_at) <= now:
-            raise BadRequestError("Workspace invitation has expired.")
-        if actor_user.email.strip().lower() != record.invited_email.strip().lower():
-            raise ForbiddenError("This invitation was issued for a different email address.")
-
-        ws = self.workspace_repo.get_by_id(record.workspace_id)
-        if ws is None:
-            raise NotFoundError("Workspace not found.")
-
-        member = self.member_repo.get_by_id(actor_user.member_id)
-        if member is None:
-            raise ForbiddenError("User account is not linked to a team member profile.")
-
-        existing = self.workspace_repo.get_membership(ws.id, member.id)
-        if existing is not None:
-            record.accepted_at = now
-            self.workspace_repo.commit()
-            return self._to_member_response(ws, existing)
-
-        wm = WorkspaceMember(
-            workspace_id=ws.id,
-            member_id=member.id,
-            member=member,
-            role="Member",
-        )
-        record.accepted_at = now
-        self.workspace_repo.add(wm)
-        self.activity_service.record_activity(
-            activity_type="member",
-            actor_id=member.id,
-            workspace_id=ws.id,
-            message="joined workspace as Member",
-            detail=ws.name,
-        )
-        self.workspace_repo.commit()
-        self.workspace_repo.refresh(wm)
-        return self._to_member_response(ws, wm)
 
     def _to_member_response(
         self, ws: Workspace, wm: WorkspaceMember

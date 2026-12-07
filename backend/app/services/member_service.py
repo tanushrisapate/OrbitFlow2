@@ -75,33 +75,27 @@ class MemberService:
             )
 
         clean_email = str(payload.email).strip().lower()
-        existing_member = self.member_repo.get_by_email(clean_email)
-        if existing_member is not None:
-            visible_ids = authz.get_accessible_member_ids(actor_id)
-            if existing_member.id not in visible_ids:
-                raise BadRequestError(
-                    "Unable to add this member directly. Please send a workspace invitation instead."
-                )
-            raise BadRequestError("A team member with this email already exists.")
-        if (
-            authz.user_repo is not None
-            and authz.user_repo.get_by_email(clean_email) is not None
-        ):
+        existing_user = (
+            authz.user_repo.get_by_email(clean_email)
+            if authz.user_repo is not None
+            else None
+        )
+        if existing_user is None or not existing_user.is_active:
             raise BadRequestError(
-                "Unable to add this member directly. Please send a workspace invitation instead."
+                "No OrbitFlow account was found for that email. Ask the user to register for OrbitFlow first."
+            )
+        if not existing_user.is_verified or not existing_user.member_id:
+            raise BadRequestError(
+                "This OrbitFlow account must complete email verification before joining a workspace."
             )
 
-        count = self.member_repo.count()
-        member = Member(
-            id=make_id("m"),
-            name=payload.name,
-            initials=get_initials(payload.name),
-            email=clean_email,
-            role=payload.role,
-            palette_index=count % 6,
-        )
-        self.member_repo.add(member)
+        member = self.member_repo.get_by_id(existing_user.member_id)
+        if member is None:
+            raise BadRequestError(
+                "No OrbitFlow account was found for that email. Ask the user to register for OrbitFlow first."
+            )
 
+        added_workspaces: list = []
         for ws in workspaces:
             existing_ids = {wm.member_id for wm in ws.memberships}
             if member.id not in existing_ids:
@@ -110,30 +104,23 @@ class MemberService:
                         workspace_id=ws.id,
                         member_id=member.id,
                         member=member,
-                        role=payload.role,
+                        role="Member",
                     )
                 )
+                added_workspaces.append(ws)
+        if unique_ws_ids and not added_workspaces:
+            raise BadRequestError("User is already a member of the selected workspace(s).")
 
         if hasattr(self.member_repo, "db"):
             self.member_repo.db.flush()
 
-        if workspaces:
-            for ws in workspaces:
-                self.activity_service.record_activity(
-                    activity_type="member",
-                    actor_id=actor_id,
-                    workspace_id=ws.id,
-                    message=f"added {member.name} as {payload.role}",
-                    detail=ws.name,
-                )
-        else:
+        for ws in added_workspaces:
             self.activity_service.record_activity(
                 activity_type="member",
                 actor_id=actor_id,
-                workspace_id=None,
-                project_id=None,
-                message=f"added {member.name} as {payload.role}",
-                detail=None,
+                workspace_id=ws.id,
+                message=f"added {member.name} to workspace as Member",
+                detail=ws.name,
             )
         self.member_repo.commit()
         self.member_repo.refresh(member)

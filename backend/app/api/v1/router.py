@@ -4,6 +4,7 @@ from app.api.v1 import (
     activities,
     analytics,
     auth,
+    dashboard,
     health,
     members,
     notifications,
@@ -25,6 +26,7 @@ def build_api_router(app_settings: Settings | None = None) -> APIRouter:
     router.include_router(tasks.router)
     router.include_router(members.router)
     router.include_router(activities.router)
+    router.include_router(dashboard.router)
     router.include_router(analytics.router)
     router.include_router(notifications.router)
     router.include_router(settings.router)

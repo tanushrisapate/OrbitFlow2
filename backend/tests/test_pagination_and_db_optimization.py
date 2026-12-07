@@ -35,24 +35,13 @@ def test_tasks_activities_notifications_pagination_headers_and_slicing(
         json={"name": "Paginated WS", "description": "Testing pagination"},
         headers=headers,
     ).json()
-    from tests.conftest import extract_latest_email_token
-
     assert (
         client.post(
-            f"/api/v1/workspaces/{ws['id']}/invitations",
+            f"/api/v1/workspaces/{ws['id']}/members",
             json={"email": "pagination_assignee@example.com", "role": "Member"},
             headers=headers,
         ).status_code
-        == 202
-    )
-    inv_token = extract_latest_email_token(client, "pagination_assignee@example.com")
-    assert (
-        client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": inv_token},
-            headers=assignee_headers,
-        ).status_code
-        == 200
+        == 201
     )
     proj = client.post(
         "/api/v1/projects",

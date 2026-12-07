@@ -1,7 +1,7 @@
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import selectinload
 
-from app.models import Task
+from app.models import Project, Task
 from app.repositories.base import BaseRepository
 
 
@@ -49,6 +49,22 @@ class TaskRepository(BaseRepository):
             stmt = stmt.where(Task.project_id.in_(project_ids))
         if project_id and project_id != "all":
             stmt = stmt.where(Task.project_id == project_id)
+        return list(self.db.scalars(stmt))
+
+    def list_assigned_tasks_with_context(
+        self,
+        *,
+        assignee_id: str,
+        project_ids: set[str],
+    ) -> list[Task]:
+        """Load tasks assigned to a member with parent project and workspace eager-loaded."""
+        if not project_ids:
+            return []
+        stmt = (
+            select(Task)
+            .options(selectinload(Task.project).selectinload(Project.workspace))
+            .where(Task.assignee_id == assignee_id, Task.project_id.in_(project_ids))
+        )
         return list(self.db.scalars(stmt))
 
     def get_by_id(self, task_id: str, *, with_comments: bool = False) -> Task | None:

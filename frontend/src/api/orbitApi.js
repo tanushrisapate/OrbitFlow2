@@ -304,7 +304,12 @@ export const orbitApi = {
 
   getWorkspaceMembers: (workspaceId, signal) =>
     request(`/workspaces/${encodeURIComponent(workspaceId)}/members`, { signal }),
-  inviteWorkspaceMember: (workspaceId, payload) =>
+  lookupWorkspaceMember: (workspaceId, email) =>
+    request(`/workspaces/${encodeURIComponent(workspaceId)}/members/lookup`, {
+      method: 'POST',
+      body: { email },
+    }),
+  addWorkspaceMember: (workspaceId, payload) =>
     request(`/workspaces/${encodeURIComponent(workspaceId)}/members`, {
       method: 'POST',
       body: payload,
@@ -319,16 +324,6 @@ export const orbitApi = {
       `/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
       { method: 'DELETE' },
     ),
-  sendWorkspaceInvitation: (workspaceId, payload) =>
-    request(`/workspaces/${encodeURIComponent(workspaceId)}/invitations`, {
-      method: 'POST',
-      body: payload,
-    }),
-  acceptWorkspaceInvitation: (token) =>
-    request('/workspaces/invitations/accept', {
-      method: 'POST',
-      body: { token },
-    }),
 
   // --- Projects & Project Members ---
   getProjects: (params, signal) =>
@@ -393,11 +388,29 @@ export const orbitApi = {
   deleteMember: (id) =>
     request(`/members/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  // --- Feed, Analytics, Notifications & Settings ---
+  // --- Feed, Dashboard, Analytics, Notifications & Settings ---
   getActivities: (params, signal) =>
     request(`/activities${buildQuery(params)}`, { signal }),
+  getDashboardSummary: (params, signal) =>
+    request(`/dashboard/summary${buildQuery(params)}`, { signal }),
+  getDashboardMyTasks: (params, signal) =>
+    request(`/dashboard/my-tasks${buildQuery(params)}`, { signal }),
+  getDashboardMyProjects: (params, signal) =>
+    request(`/dashboard/my-projects${buildQuery(params)}`, { signal }),
+  getDashboardRecentActivity: (params, signal) =>
+    request(`/dashboard/recent-activity${buildQuery(params)}`, { signal }),
   getAnalyticsSummary: (params, signal) =>
     request(`/analytics/summary${buildQuery(params)}`, { signal }),
+  getAnalyticsCompletionTrend: (params, signal) =>
+    request(`/analytics/completion-trend${buildQuery(params)}`, { signal }),
+  getAnalyticsTaskDistribution: (params, signal) =>
+    request(`/analytics/task-distribution${buildQuery(params)}`, { signal }),
+  getAnalyticsProjectPerformance: (params, signal) =>
+    request(`/analytics/project-performance${buildQuery(params)}`, { signal }),
+  getAnalyticsMemberWorkload: (params, signal) =>
+    request(`/analytics/member-workload${buildQuery(params)}`, { signal }),
+  getAnalyticsOverdueAnalysis: (params, signal) =>
+    request(`/analytics/overdue-analysis${buildQuery(params)}`, { signal }),
   getNotifications: (signal) => request('/notifications', { signal }),
   markNotificationRead: (id) =>
     request(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),

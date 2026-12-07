@@ -25,6 +25,7 @@ from app.services import (
     AnalyticsService,
     AuthService,
     AuthorizationService,
+    DashboardService,
     EmailService,
     MemberService,
     NotificationService,
@@ -184,9 +185,20 @@ def get_member_service(
 
 def get_analytics_service(
     task_repo: TaskRepository = Depends(get_task_repository),
+    project_repo: ProjectRepository = Depends(get_project_repository),
     authz: AuthorizationService = Depends(get_authorization_service),
 ) -> AnalyticsService:
-    return AnalyticsService(task_repo, authz)
+    return AnalyticsService(task_repo, authz, project_repo)
+
+
+def get_dashboard_service(
+    task_repo: TaskRepository = Depends(get_task_repository),
+    project_repo: ProjectRepository = Depends(get_project_repository),
+    member_repo: MemberRepository = Depends(get_member_repository),
+    activity_service: ActivityService = Depends(get_activity_service),
+    authz: AuthorizationService = Depends(get_authorization_service),
+) -> DashboardService:
+    return DashboardService(task_repo, project_repo, member_repo, activity_service, authz)
 
 
 def get_notification_service(

@@ -34,7 +34,7 @@ def create_app(init_db_on_startup: bool = True) -> FastAPI:
 
     @asynccontextmanager
     async def app_lifespan(_app: FastAPI):
-        if init_db_on_startup:
+        if init_db_on_startup and settings.is_development:
             Base.metadata.create_all(bind=engine)
             if settings.resolved_auto_seed_demo:
                 with SessionLocal() as db:

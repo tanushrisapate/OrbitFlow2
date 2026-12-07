@@ -26,28 +26,27 @@ def _register(client: TestClient, full_name: str, email: str, password: str = "S
     return {"Authorization": f"Bearer {payload['accessToken']}"}, payload
 
 
-def _invite_and_accept_workspace(
+def _add_workspace_member_by_email(
     client: TestClient,
     owner_headers: dict[str, str],
     workspace_id: str,
-    invitee_email: str,
-    invitee_headers: dict[str, str],
+    member_email: str,
     role: str = "Member",
 ) -> dict:
-    inv_res = client.post(
-        f"/api/v1/workspaces/{workspace_id}/invitations",
-        json={"email": invitee_email, "role": role},
+    lookup = client.post(
+        f"/api/v1/workspaces/{workspace_id}/members/lookup",
+        json={"email": member_email},
         headers=owner_headers,
     )
-    assert inv_res.status_code == 202, inv_res.text
-    inv_token = extract_latest_email_token(client, invitee_email)
-    acc_res = client.post(
-        "/api/v1/workspaces/invitations/accept",
-        json={"token": inv_token},
-        headers=invitee_headers,
+    assert lookup.status_code == 200, lookup.text
+    assert lookup.json()["found"] is True
+    added = client.post(
+        f"/api/v1/workspaces/{workspace_id}/members",
+        json={"email": member_email, "role": role},
+        headers=owner_headers,
     )
-    assert acc_res.status_code == 200, acc_res.text
-    return acc_res.json()
+    assert added.status_code == 201, added.text
+    return added.json()
 
 
 def test_security_password_hashed_and_token_validation(client, db_session_factory):
@@ -95,13 +94,13 @@ def test_security_password_hashed_and_token_validation(client, db_session_factor
     )
 
 
-def test_security_rahul_admin_project_a_viewer_project_b_cannot_create_task(client):
-    """Explicit Phase 2 audit test: Rahul is Admin in Project A and Viewer in Project B."""
-    owner_h, _ = _register(client, "Workspace Owner", "owner_rahul_test@example.com")
+def test_security_rahul_admin_project_a_member_project_b_permissions(client):
+    """Independent project roles: Rahul is Admin in Project A, Member in Project B, and excluded from Project C."""
+    owner_h, owner_payload = _register(client, "Workspace Owner", "owner_rahul_test@example.com")
     rahul_h, rahul_payload = _register(client, "Rahul Verma", "rahul.verma@example.com")
     rahul_id = rahul_payload["user"]["memberId"]
 
-    # Owner creates workspace and invites Rahul as Member
+    # Owner creates workspace and adds Rahul by registered email (defaults to Member)
     ws_res = client.post(
         "/api/v1/workspaces",
         json={"name": "Audit Workspace", "description": "RBAC Audit", "color": "#28783a"},
@@ -110,11 +109,12 @@ def test_security_rahul_admin_project_a_viewer_project_b_cannot_create_task(clie
     assert ws_res.status_code == 201, ws_res.text
     ws_id = ws_res.json()["id"]
 
-    _invite_and_accept_workspace(
-        client, owner_h, ws_id, "rahul.verma@example.com", rahul_h, role="Member"
+    added = _add_workspace_member_by_email(
+        client, owner_h, ws_id, "rahul.verma@example.com"
     )
+    assert added["role"] == "Member"
 
-    # Owner creates Project A and Project B in the same workspace
+    # Owner creates Project A, Project B, and private Project C in the same workspace
     proj_a_res = client.post(
         "/api/v1/projects",
         json={"workspaceId": ws_id, "name": "Project A", "description": "Admin project"},
@@ -122,15 +122,27 @@ def test_security_rahul_admin_project_a_viewer_project_b_cannot_create_task(clie
     )
     proj_b_res = client.post(
         "/api/v1/projects",
-        json={"workspaceId": ws_id, "name": "Project B", "description": "Viewer project"},
+        json={"workspaceId": ws_id, "name": "Project B", "description": "Member project"},
+        headers=owner_h,
+    )
+    proj_c_res = client.post(
+        "/api/v1/projects",
+        json={"workspaceId": ws_id, "name": "Project C", "description": "Private project"},
         headers=owner_h,
     )
     assert proj_a_res.status_code == 201
     assert proj_b_res.status_code == 201
+    assert proj_c_res.status_code == 201
     proj_a_id = proj_a_res.json()["id"]
     proj_b_id = proj_b_res.json()["id"]
+    proj_c_id = proj_c_res.json()["id"]
 
-    # Assign Rahul: Admin in Project A, Viewer in Project B
+    # Project creator becomes Project Admin
+    a_roster = client.get(f"/api/v1/projects/{proj_a_id}/members", headers=owner_h).json()
+    assert a_roster[0]["memberId"] == owner_payload["user"]["memberId"]
+    assert a_roster[0]["role"] == "Admin"
+
+    # Assign Rahul: Admin in Project A, Member (default) in Project B; none in Project C
     assert (
         client.post(
             f"/api/v1/projects/{proj_a_id}/members",
@@ -142,13 +154,12 @@ def test_security_rahul_admin_project_a_viewer_project_b_cannot_create_task(clie
     assert (
         client.post(
             f"/api/v1/projects/{proj_b_id}/members",
-            json={"memberId": rahul_id, "role": "Viewer"},
+            json={"memberId": rahul_id},
             headers=owner_h,
-        ).status_code
-        == 201
+        ).json()["role"]
+        == "Member"
     )
 
-    # Owner creates a task in Project B to test edit/delete/comment denial as Viewer
     owner_task_b = client.post(
         "/api/v1/tasks",
         json={"projectId": proj_b_id, "title": "Project B Protected Task", "priority": "high"},
@@ -157,44 +168,25 @@ def test_security_rahul_admin_project_a_viewer_project_b_cannot_create_task(clie
     assert owner_task_b.status_code == 201
     task_b_id = owner_task_b.json()["id"]
 
-    # Rahul CAN create a task in Project A (Admin)
+    # Rahul CAN create and delete tasks in Project A (Admin)
     rahul_task_a = client.post(
         "/api/v1/tasks",
         json={"projectId": proj_a_id, "title": "Rahul Admin Task A", "priority": "medium"},
         headers=rahul_h,
     )
     assert rahul_task_a.status_code == 201
+    assert client.delete(f"/api/v1/tasks/{rahul_task_a.json()['id']}", headers=rahul_h).status_code == 204
 
-    # Rahul sends direct POST /api/v1/tasks for Project B (Viewer) -> MUST be 403 Forbidden
-    rahul_task_b = client.post(
-        "/api/v1/tasks",
-        json={"projectId": proj_b_id, "title": "Unauthorized Task B", "priority": "high"},
-        headers=rahul_h,
-    )
-    assert rahul_task_b.status_code == 403
-
-    # Viewer cannot edit, delete, or comment on Project B tasks, but CAN read Project B
-    assert (
-        client.patch(
-            f"/api/v1/tasks/{task_b_id}",
-            json={"status": "done"},
-            headers=rahul_h,
-        ).status_code
-        == 403
-    )
+    # Rahul (Member in Project B) CANNOT delete Project B tasks, edit/delete Project B, or manage members
     assert client.delete(f"/api/v1/tasks/{task_b_id}", headers=rahul_h).status_code == 403
-    assert (
-        client.post(
-            f"/api/v1/tasks/{task_b_id}/comments",
-            json={"text": "Viewer comment attempt"},
-            headers=rahul_h,
-        ).status_code
-        == 403
-    )
-    assert client.get(f"/api/v1/projects/{proj_b_id}", headers=rahul_h).status_code == 200
-    assert (
-        client.get(f"/api/v1/tasks?projectId={proj_b_id}", headers=rahul_h).status_code == 200
-    )
+    assert client.patch(f"/api/v1/projects/{proj_b_id}", json={"name": "Hijack"}, headers=rahul_h).status_code == 403
+    assert client.delete(f"/api/v1/projects/{proj_b_id}", headers=rahul_h).status_code == 403
+
+    # Non-member Rahul CANNOT access private Project C even though he belongs to Audit Workspace
+    assert client.get(f"/api/v1/projects/{proj_c_id}", headers=rahul_h).status_code == 403
+    assert client.post("/api/v1/tasks", json={"projectId": proj_c_id, "title": "Blocked"}, headers=rahul_h).status_code == 403
+    assert client.get(f"/api/v1/analytics/summary?projectId={proj_c_id}", headers=rahul_h).status_code == 403
+    assert client.get(f"/api/v1/activities?projectId={proj_c_id}", headers=rahul_h).status_code == 403
 
 
 def test_security_idor_settings_and_notification_isolation(client):
@@ -446,7 +438,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             # Demo reset endpoint does not exist in production
             assert prod_client.post("/api/v1/settings/reset-demo", headers=headers).status_code == 404
 
-            # Registering with an invited member's email does NOT link/grant workspace access without verification
+            # Unregistered/unverified emails cannot create placeholder members or join a workspace without verification
             ws = prod_client.post(
                 "/api/v1/workspaces",
                 json={"name": "Prod WS"},
@@ -462,7 +454,15 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
                 },
                 headers=headers,
             )
-            assert invite_res.status_code == 201
+            assert invite_res.status_code == 400
+            assert (
+                prod_client.post(
+                    f"/api/v1/workspaces/{ws['id']}/members",
+                    json={"email": "invited_prod@example.com"},
+                    headers=headers,
+                ).status_code
+                == 404
+            )
             stranger_reg = prod_client.post(
                 "/api/v1/auth/register",
                 json={
@@ -474,6 +474,13 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             assert stranger_reg.status_code == 201
             assert stranger_reg.json()["user"]["isVerified"] is False
             assert stranger_reg.json()["user"]["memberId"] is None
+            lookup_unverified = prod_client.post(
+                f"/api/v1/workspaces/{ws['id']}/members/lookup",
+                json={"email": "invited_prod@example.com"},
+                headers=headers,
+            )
+            assert lookup_unverified.status_code == 200
+            assert lookup_unverified.json()["found"] is False
             assert (
                 prod_client.post(
                     "/api/v1/auth/login",
@@ -545,9 +552,9 @@ def test_security_member_removal_escalation_cross_tenant_idor_and_rate_limits(cl
     )
     assert client.delete(f"/api/v1/members/{carol_id}", headers=alice_h).status_code == 403
 
-    # Invite Bob as workspace Member via consent-based invitation and create a project with Bob as Member
-    _invite_and_accept_workspace(
-        client, alice_h, ws["id"], "bob_tenant@example.com", bob_h, role="Member"
+    # Add Bob as workspace Member via email lookup and create a project with Bob as Member
+    _add_workspace_member_by_email(
+        client, alice_h, ws["id"], "bob_tenant@example.com", role="Member"
     )
     proj = client.post(
         "/api/v1/projects",
@@ -766,8 +773,8 @@ def test_activity_isolation_cross_workspace_project_deletion_and_pii_protection(
         json={"name": "Shared WS One"},
         headers=alice_h,
     ).json()
-    _invite_and_accept_workspace(
-        client, alice_h, ws1["id"], "bob_act@example.com", bob_h, role="Member"
+    _add_workspace_member_by_email(
+        client, alice_h, ws1["id"], "bob_act@example.com", role="Member"
     )
     shared_proj = client.post(
         "/api/v1/projects",
@@ -801,18 +808,12 @@ def test_activity_isolation_cross_workspace_project_deletion_and_pii_protection(
         json={"name": "Alice Secret WS Two"},
         headers=alice_h,
     ).json()
-    _invite_and_accept_workspace(
-        client, alice_h, ws2["id"], "carol_act@example.com", carol_h, role="Member"
+    _add_workspace_member_by_email(
+        client, alice_h, ws2["id"], "carol_act@example.com", role="Member"
     )
-    client.post(
-        "/api/v1/members",
-        json={
-            "name": "Private Hire",
-            "email": "private.hire@example.com",
-            "role": "Member",
-            "workspaceIds": [ws2["id"]],
-        },
-        headers=alice_h,
+    _register(client, "Private Hire", "private.hire@example.com")
+    _add_workspace_member_by_email(
+        client, alice_h, ws2["id"], "private.hire@example.com", role="Member"
     )
     ws2_proj = client.post(
         "/api/v1/projects",
@@ -1008,6 +1009,16 @@ def test_alembic_migration_activity_workspace_scope_preserves_historical_rows(
             )
             conn.execute(
                 text(
+                    "CREATE TABLE project_members ("
+                    "id VARCHAR(64) PRIMARY KEY, "
+                    "project_id VARCHAR(64) NOT NULL REFERENCES projects(id) ON DELETE CASCADE, "
+                    "member_id VARCHAR(64) NOT NULL REFERENCES members(id) ON DELETE CASCADE, "
+                    "role VARCHAR(32) NOT NULL DEFAULT 'Member', "
+                    "joined_at DATETIME NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
                     "CREATE TABLE tasks ("
                     "id VARCHAR(64) PRIMARY KEY, "
                     "project_id VARCHAR(64) NOT NULL REFERENCES projects(id) ON DELETE CASCADE, "
@@ -1060,6 +1071,12 @@ def test_alembic_migration_activity_workspace_scope_preserves_historical_rows(
             )
             conn.execute(
                 text(
+                    "INSERT INTO project_members (id, project_id, member_id, role, joined_at) "
+                    "VALUES ('pm-hist', 'proj-hist', 'm-hist', 'Owner', CURRENT_TIMESTAMP)"
+                )
+            )
+            conn.execute(
+                text(
                     "INSERT INTO activities (id, type, actor_id, project_id, task_id, message, detail, created_at) "
                     "VALUES "
                     "('act-proj', 'create', 'm-hist', 'proj-hist', NULL, 'created a new project', 'Hist Proj', CURRENT_TIMESTAMP), "
@@ -1085,6 +1102,10 @@ def test_alembic_migration_activity_workspace_scope_preserves_historical_rows(
             assert rows["act-proj"] == ("m-hist", "ws-hist", "proj-hist", None)
             assert rows["act-ws-legacy"] == ("m-hist", None, None, None)
             assert rows["act-orphan"] == ("m-hist", None, None, None)
+            pm_role = conn.execute(
+                text("SELECT role FROM project_members WHERE id = 'pm-hist'")
+            ).scalar_one()
+            assert pm_role == "Admin"
         insp = inspect(check_eng)
         activity_indexes = {idx["name"] for idx in insp.get_indexes("activities")}
         assert "ix_activities_workspace_id" in activity_indexes
@@ -1120,10 +1141,10 @@ def test_p1_scoped_member_protection_and_workspace_scoped_task_reassignment(
 
     # Bob, Eve, and Dave join WS1; Eve also joins Bob's private WS2.
     # Dave belongs ONLY to WS1, yet Alice must still not globally edit/delete Dave's User-linked Member.
-    _invite_and_accept_workspace(client, alice_h, ws1["id"], "bob_p1@example.com", bob_h, role="Member")
-    _invite_and_accept_workspace(client, alice_h, ws1["id"], "eve_p1@example.com", eve_h, role="Member")
-    _invite_and_accept_workspace(client, alice_h, ws1["id"], "dave_p1@example.com", dave_h, role="Member")
-    _invite_and_accept_workspace(client, bob_h, ws2["id"], "eve_p1@example.com", eve_h, role="Member")
+    _add_workspace_member_by_email(client, alice_h, ws1["id"], "bob_p1@example.com", role="Member")
+    _add_workspace_member_by_email(client, alice_h, ws1["id"], "eve_p1@example.com", role="Member")
+    _add_workspace_member_by_email(client, alice_h, ws1["id"], "dave_p1@example.com", role="Member")
+    _add_workspace_member_by_email(client, bob_h, ws2["id"], "eve_p1@example.com", role="Member")
 
     # Promote Bob to WS1 Admin so Bob can create projects in WS1 where Alice is NOT a ProjectMember
     assert (
@@ -1279,35 +1300,47 @@ def test_p1_scoped_member_protection_and_workspace_scoped_task_reassignment(
     assert client.get(f"/api/v1/tasks/{ws2_bob_task['id']}", headers=bob_h).json()["assigneeId"] == bob_id
     assert client.get(f"/api/v1/tasks/{ws2_eve_task['id']}", headers=bob_h).json()["assigneeId"] == eve_id
 
-    # Single-workspace member deletion reassigns tasks to WS1 owner (Alice), never m-ts
-    frank = client.post(
-        "/api/v1/members",
-        json={"name": "Frank Local", "email": "frank_p1@example.com", "workspaceIds": [ws1["id"]]},
-        headers=alice_h,
-    ).json()
+    # Registered user added to WS1 -> workspace removal reassigns tasks to WS1 owner (Alice), never m-ts, keeping account intact
+    frank_h, frank_payload = _register(client, "Frank Local", "frank_p1@example.com")
+    frank_id = frank_payload["user"]["memberId"]
+    _add_workspace_member_by_email(client, alice_h, ws1["id"], "frank_p1@example.com")
     frank_task = client.post(
         "/api/v1/tasks",
-        json={"projectId": ws1_proj["id"], "title": "Frank WS1 Task", "assigneeId": frank["id"]},
+        json={"projectId": ws1_proj["id"], "title": "Frank WS1 Task", "assigneeId": frank_id},
         headers=alice_h,
     ).json()
-    assert client.delete(f"/api/v1/members/{frank['id']}", headers=alice_h).status_code == 204
+    assert (
+        client.delete(
+            f"/api/v1/workspaces/{ws1['id']}/members/{frank_id}", headers=alice_h
+        ).status_code
+        == 204
+    )
     assert client.get(f"/api/v1/tasks/{frank_task['id']}", headers=alice_h).json()["assigneeId"] == alice_id
+    assert client.get("/api/v1/auth/me", headers=frank_h).status_code == 200
 
 
-def test_p2_prevent_workspace_member_injection_and_consent_invitations(
+def test_p2_workspace_email_lookup_addition_and_no_fake_users(
     client, db_session_factory
 ):
-    from datetime import datetime, timedelta, timezone
-    from app.core.security import hash_token
-    from app.models import WorkspaceInvitation
+    from app.models import Member, User
 
     alice_h, alice_payload = _register(client, "Alice P2", "alice_p2@example.com")
     victim_h, victim_payload = _register(client, "Victim P2", "victim_p2@example.com")
-    stranger_h, _ = _register(client, "Stranger P2", "stranger_p2@example.com")
     alice_id = alice_payload["user"]["memberId"]
     victim_id = victim_payload["user"]["memberId"]
 
-    # 5. External memberIds cannot be injected during workspace creation
+    # Unverified registration cannot be added to a workspace yet
+    unverified_reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "fullName": "Unverified P2",
+            "email": "unverified_p2@example.com",
+            "password": "StrongPassword123!",
+        },
+    )
+    assert unverified_reg.status_code == 201
+
+    # External memberIds cannot be silently injected during workspace creation or update
     create_inject = client.post(
         "/api/v1/workspaces",
         json={"name": "Injected Create WS", "memberIds": [victim_id]},
@@ -1316,7 +1349,6 @@ def test_p2_prevent_workspace_member_injection_and_consent_invitations(
     assert create_inject.status_code == 403
     assert client.get("/api/v1/workspaces", headers=victim_h).json() == []
 
-    # 6. External memberIds cannot be injected during workspace update
     ws1 = client.post(
         "/api/v1/workspaces",
         json={"name": "Alice Legit WS"},
@@ -1330,95 +1362,124 @@ def test_p2_prevent_workspace_member_injection_and_consent_invitations(
     assert update_inject.status_code == 403
     assert client.get(f"/api/v1/workspaces/{ws1['id']}", headers=victim_h).status_code == 403
 
-    # 7. External memberId cannot be added directly via workspace member invite endpoint
-    direct_inject = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/members",
-        json={"memberId": victim_id, "role": "Member"},
-        headers=alice_h,
+    # Old email-invitation & accept endpoints are retired
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws1['id']}/invitations",
+            json={"email": "victim_p2@example.com"},
+            headers=alice_h,
+        ).status_code
+        in {404, 405}
     )
-    assert direct_inject.status_code == 403
-
-    # Email enumeration prevented on POST /members for external accounts
-    enum_attempt = client.post(
-        "/api/v1/members",
-        json={"name": "Probe", "email": "victim_p2@example.com", "workspaceIds": [ws1["id"]]},
-        headers=alice_h,
-    )
-    assert enum_attempt.status_code == 400
-    assert "already exists" not in enum_attempt.json()["detail"].lower()
-
-    # 8. Inviting with elevated role (Admin) is rejected (Member role only on initial invite)
-    elevated_inv = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/invitations",
-        json={"email": "victim_p2@example.com", "role": "Admin"},
-        headers=alice_h,
-    )
-    assert elevated_inv.status_code == 422
-
-    # Consent-based email invitation prevents email enumeration & enforces token binding
-    nonexistent_inv = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/invitations",
-        json={"email": "does_not_exist@example.com", "role": "Member"},
-        headers=alice_h,
-    )
-    mixed_case_inv = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/invitations",
-        json={"email": "Victim_P2@Example.COM", "role": "Member"},
-        headers=alice_h,
-    )
-    assert mixed_case_inv.status_code == 202
-    superseded_token = extract_latest_email_token(client, "Victim_P2@Example.COM")
-
-    victim_inv = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/invitations",
-        json={"email": "victim_p2@example.com", "role": "Member"},
-        headers=alice_h,
-    )
-    assert nonexistent_inv.status_code == 202
-    assert victim_inv.status_code == 202
-    assert nonexistent_inv.json() == victim_inv.json()
-
-    victim_token = extract_latest_email_token(client, "victim_p2@example.com")
-    with db_session_factory() as db:
-        inv_latest = db.scalar(
-            select(WorkspaceInvitation).where(
-                WorkspaceInvitation.token_hash == hash_token(victim_token)
-            )
-        )
-        assert inv_latest is not None
-        assert inv_latest.invited_email == "victim_p2@example.com"
-
-    # Prior mixed-case pending invitation was invalidated case-insensitively
     assert (
         client.post(
             "/api/v1/workspaces/invitations/accept",
-            json={"token": superseded_token},
+            json={"token": "any"},
             headers=victim_h,
+        ).status_code
+        in {404, 405}
+    )
+
+    # Unknown email: lookup reports not found, add returns 404, no fake User/Member created, no email sent
+    outbox_before = len(client.app.state.email_provider.outbox)
+    unknown_lookup = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members/lookup",
+        json={"email": "does_not_exist@example.com"},
+        headers=alice_h,
+    )
+    assert unknown_lookup.status_code == 200
+    assert unknown_lookup.json()["found"] is False
+    assert "register" in unknown_lookup.json()["message"].lower()
+
+    unknown_add = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members",
+        json={"email": "does_not_exist@example.com"},
+        headers=alice_h,
+    )
+    assert unknown_add.status_code == 404
+    assert len(client.app.state.email_provider.outbox) == outbox_before
+
+    with db_session_factory() as db:
+        assert db.scalar(select(User).where(User.email == "does_not_exist@example.com")) is None
+        assert db.scalar(select(Member).where(Member.email == "does_not_exist@example.com")) is None
+
+    # Unverified account cannot be added
+    unver_lookup = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members/lookup",
+        json={"email": "unverified_p2@example.com"},
+        headers=alice_h,
+    )
+    assert unver_lookup.status_code == 200
+    assert unver_lookup.json()["found"] is False
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws1['id']}/members",
+            json={"email": "unverified_p2@example.com"},
+            headers=alice_h,
         ).status_code
         == 400
     )
 
-    # Stranger cannot steal and accept Victim's invitation
+    # Verified existing account lookup returns actual username & email (never password fields)
+    found_lookup = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members/lookup",
+        json={"email": "Victim_P2@Example.COM"},
+        headers=alice_h,
+    )
+    assert found_lookup.status_code == 200
+    found_data = found_lookup.json()
+    assert found_data["found"] is True
+    assert found_data["alreadyMember"] is False
+    assert found_data["name"] == "Victim P2"
+    assert found_data["email"] == "victim_p2@example.com"
+    assert "password" not in str(found_data).lower()
+
+    # Add existing registered user -> joins as Member by default
+    added = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members",
+        json={"email": "Victim_P2@Example.COM"},
+        headers=alice_h,
+    )
+    assert added.status_code == 201
+    assert added.json()["memberId"] == victim_id
+    assert added.json()["role"] == "Member"
+    assert len(client.app.state.email_provider.outbox) == outbox_before
+
+    # Duplicate lookup & add prevented
+    dup_lookup = client.post(
+        f"/api/v1/workspaces/{ws1['id']}/members/lookup",
+        json={"email": "victim_p2@example.com"},
+        headers=alice_h,
+    )
+    assert dup_lookup.json()["alreadyMember"] is True
     assert (
         client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": victim_token},
-            headers=stranger_h,
+            f"/api/v1/workspaces/{ws1['id']}/members",
+            json={"email": "victim_p2@example.com"},
+            headers=alice_h,
+        ).status_code
+        == 409
+    )
+
+    # Regular workspace Member cannot look up or add members
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws1['id']}/members/lookup",
+            json={"email": "alice_p2@example.com"},
+            headers=victim_h,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/workspaces/{ws1['id']}/members",
+            json={"email": "unverified_p2@example.com"},
+            headers=victim_h,
         ).status_code
         == 403
     )
 
-    # Victim consents & accepts -> joins WS1 as Member
-    accepted = client.post(
-        "/api/v1/workspaces/invitations/accept",
-        json={"token": victim_token},
-        headers=victim_h,
-    )
-    assert accepted.status_code == 200
-    assert accepted.json()["memberId"] == victim_id
-    assert accepted.json()["role"] == "Member"
-
-    # Workspace membership alone does NOT grant access to every project inside that workspace
+    # Workspace membership alone does NOT grant access to private projects in that workspace
     ws1_private_proj = client.post(
         "/api/v1/projects",
         json={"workspaceId": ws1["id"], "name": "WS1 Private Project"},
@@ -1426,124 +1487,7 @@ def test_p2_prevent_workspace_member_injection_and_consent_invitations(
     ).json()
     assert client.get(f"/api/v1/projects/{ws1_private_proj['id']}", headers=victim_h).status_code == 403
 
-    # Replaying accepted token fails
-    assert (
-        client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": victim_token},
-            headers=victim_h,
-        ).status_code
-        == 400
-    )
-
-    # Inviting already-member email still returns identical 202 generic message (no enumeration)
-    already_inv = client.post(
-        f"/api/v1/workspaces/{ws1['id']}/invitations",
-        json={"email": "victim_p2@example.com", "role": "Member"},
-        headers=alice_h,
-    )
-    assert already_inv.status_code == 202
-    assert already_inv.json() == nonexistent_inv.json()
-
-    # Expired invitation rejected cleanly
-    assert (
-        client.post(
-            f"/api/v1/workspaces/{ws1['id']}/invitations",
-            json={"email": "stranger_p2@example.com", "role": "Member"},
-            headers=alice_h,
-        ).status_code
-        == 202
-    )
-    stranger_token = extract_latest_email_token(client, "stranger_p2@example.com")
-    with db_session_factory() as db:
-        inv_row = db.scalar(
-            select(WorkspaceInvitation).where(
-                WorkspaceInvitation.token_hash == hash_token(stranger_token)
-            )
-        )
-        inv_row.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
-        db.commit()
-    assert (
-        client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": stranger_token},
-            headers=stranger_h,
-        ).status_code
-        == 400
-    )
-
-    # Already-known co-member (Victim shares WS1 with Alice) CANNOT be silently added
-    # to another workspace via create, update memberIds, or direct /members without consent -> 403
-    ws_other = client.post(
-        "/api/v1/workspaces",
-        json={"name": "Alice Second WS"},
-        headers=alice_h,
-    )
-    assert ws_other.status_code == 201
-    ws_other_id = ws_other.json()["id"]
-
-    assert (
-        client.post(
-            "/api/v1/workspaces",
-            json={"name": "Alice CoMember Inject WS", "memberIds": [victim_id]},
-            headers=alice_h,
-        ).status_code
-        == 403
-    )
-    assert (
-        client.patch(
-            f"/api/v1/workspaces/{ws_other_id}",
-            json={"memberIds": [alice_id, victim_id]},
-            headers=alice_h,
-        ).status_code
-        == 403
-    )
-    assert (
-        client.post(
-            f"/api/v1/workspaces/{ws_other_id}/members",
-            json={"memberId": victim_id, "role": "Admin"},
-            headers=alice_h,
-        ).status_code
-        == 403
-    )
-    assert client.get(f"/api/v1/workspaces/{ws_other_id}", headers=victim_h).status_code == 403
-
-    # Co-member joins second workspace ONLY via email invitation + acceptance, always with Member role;
-    # attempting to escalate role on /invitations/accept is rejected (422)
-    assert (
-        client.post(
-            f"/api/v1/workspaces/{ws_other_id}/invitations",
-            json={"email": "victim_p2@example.com", "role": "Admin"},
-            headers=alice_h,
-        ).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            f"/api/v1/workspaces/{ws_other_id}/invitations",
-            json={"email": "victim_p2@example.com", "role": "Member"},
-            headers=alice_h,
-        ).status_code
-        == 202
-    )
-    ws_other_token = extract_latest_email_token(client, "victim_p2@example.com")
-    assert (
-        client.post(
-            "/api/v1/workspaces/invitations/accept",
-            json={"token": ws_other_token, "role": "Admin"},
-            headers=victim_h,
-        ).status_code
-        == 422
-    )
-    accepted_other = client.post(
-        "/api/v1/workspaces/invitations/accept",
-        json={"token": ws_other_token},
-        headers=victim_h,
-    )
-    assert accepted_other.status_code == 200
-    assert accepted_other.json()["role"] == "Member"
-
-    # Consented co-member role promotion and removal in WS1 work cleanly
+    # Role promotion and removal in WS1 work cleanly
     assert (
         client.patch(
             f"/api/v1/workspaces/{ws1['id']}/members/{victim_id}",
@@ -1573,33 +1517,22 @@ def test_p3_comment_author_spoofing_and_membership_enforcement(client):
     outsider_id = outsider_payload["user"]["memberId"]
 
     ws = client.post("/api/v1/workspaces", json={"name": "P3 Workspace"}, headers=alice_h).json()
-    _invite_and_accept_workspace(client, alice_h, ws["id"], "bob_p3@example.com", bob_h)
-    _invite_and_accept_workspace(client, alice_h, ws["id"], "eve_p3@example.com", eve_h)
+    _add_workspace_member_by_email(client, alice_h, ws["id"], "bob_p3@example.com")
+    _add_workspace_member_by_email(client, alice_h, ws["id"], "eve_p3@example.com")
 
     proj = client.post(
         "/api/v1/projects",
         json={"workspaceId": ws["id"], "name": "P3 Project", "memberIds": [bob_id]},
         headers=alice_h,
     ).json()
-    client.post(
-        f"/api/v1/projects/{proj['id']}/members",
-        json={"memberId": eve_id, "role": "Viewer"},
-        headers=alice_h,
-    )
     task = client.post(
         "/api/v1/tasks",
         json={"projectId": proj["id"], "title": "Comment Guard Task"},
         headers=alice_h,
     ).json()
 
-    orphan = client.post(
-        "/api/v1/members",
-        json={"name": "Orphan Member", "email": "orphan_p3@example.com", "workspaceIds": [ws["id"]]},
-        headers=alice_h,
-    ).json()
-
-    # Impersonation attempts -> 403 (same project, outsider, unknown, and orphan member)
-    for spoof_id in (alice_id, eve_id, outsider_id, orphan["id"], "m-nonexistent"):
+    # Impersonation attempts -> 403 (same project, workspace non-project-member, outsider, and unknown)
+    for spoof_id in (alice_id, eve_id, outsider_id, "m-nonexistent"):
         res = client.post(
             f"/api/v1/tasks/{task['id']}/comments",
             json={"text": "Impersonated comment", "authorId": spoof_id},
@@ -1607,7 +1540,7 @@ def test_p3_comment_author_spoofing_and_membership_enforcement(client):
         )
         assert res.status_code == 403
 
-    # Non-project-member outsider and Viewer cannot comment at all -> 403
+    # Non-project-member outsider and workspace-only Eve cannot comment -> 403
     assert (
         client.post(
             f"/api/v1/tasks/{task['id']}/comments",
@@ -1619,7 +1552,7 @@ def test_p3_comment_author_spoofing_and_membership_enforcement(client):
     assert (
         client.post(
             f"/api/v1/tasks/{task['id']}/comments",
-            json={"text": "Viewer comment"},
+            json={"text": "Workspace only non-member comment"},
             headers=eve_h,
         ).status_code
         == 403

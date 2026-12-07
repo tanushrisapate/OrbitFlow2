@@ -188,14 +188,13 @@ class TaskService:
             )
 
     def _task_participant_ids(self, task: Task) -> list[str | None]:
-        recipients: list[str | None] = [task.assignee_id]
         project = self.project_repo.get_by_id(task.project_id, with_members=True)
-        if project is not None:
-            recipients.extend(getattr(project, "member_ids", []) or [])
-            workspace = getattr(project, "workspace", None)
-            if workspace is not None:
-                recipients.append(workspace.owner_id)
-        return recipients
+        if project is None:
+            return [task.assignee_id]
+        member_ids = list(getattr(project, "member_ids", []) or [])
+        if task.assignee_id and task.assignee_id in member_ids:
+            return [task.assignee_id, *member_ids]
+        return member_ids
 
     def _ensure_assignee_in_workspace(
         self, project: Project, assignee_id: str | None

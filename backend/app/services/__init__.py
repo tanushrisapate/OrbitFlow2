@@ -1,7 +1,8 @@
 from app.services.activity_service import ActivityService
-from app.services.analytics_service import AnalyticsPeriod, AnalyticsService
+from app.services.analytics_service import AnalyticsPeriod, AnalyticsService, ProjectPerfSort
 from app.services.auth_service import AuthService
 from app.services.authorization_service import AuthorizationService
+from app.services.dashboard_service import DashboardService
 from app.services.email_service import (
     EmailDeliveryError,
     EmailMessage,
@@ -25,6 +26,7 @@ __all__ = [
     "AnalyticsService",
     "AuthService",
     "AuthorizationService",
+    "DashboardService",
     "EmailDeliveryError",
     "EmailMessage",
     "EmailProvider",
@@ -33,6 +35,7 @@ __all__ = [
     "LocalFileEmailProvider",
     "MemberService",
     "NotificationService",
+    "ProjectPerfSort",
     "ProjectService",
     "ProjectSortBy",
     "ProjectStatusFilter",

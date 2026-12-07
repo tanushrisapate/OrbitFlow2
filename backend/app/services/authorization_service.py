@@ -12,10 +12,10 @@ from app.seed import DEFAULT_OWNER_ID
 WORKSPACE_MANAGE_ROLES = {"Owner", "Admin"}
 WORKSPACE_DELETE_ROLES = {"Owner"}
 
-PROJECT_VIEW_ROLES = {"Owner", "Admin", "Member", "Viewer"}
-PROJECT_TASK_WRITE_ROLES = {"Owner", "Admin", "Member"}
-PROJECT_MANAGE_ROLES = {"Owner", "Admin"}
-PROJECT_DELETE_ROLES = {"Owner"}
+PROJECT_VIEW_ROLES = {"Admin", "Member", "Owner", "Viewer"}
+PROJECT_TASK_WRITE_ROLES = {"Admin", "Member", "Owner"}
+PROJECT_MANAGE_ROLES = {"Admin", "Owner"}
+PROJECT_DELETE_ROLES = {"Admin", "Owner"}
 
 
 class AuthorizationService:

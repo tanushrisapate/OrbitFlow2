@@ -119,7 +119,7 @@ export default function TopBar({ title, subtitle, rightSlot = null }) {
               <div>
                 <h4>{currentUserMember.name}</h4>
                 <span className="popover-meta">
-                  {authUser?.email || currentUserMember.email || state.settings.userRole}
+                  {authUser?.email || currentUserMember.email}
                 </span>
               </div>
             </div>

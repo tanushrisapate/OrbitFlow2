@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import Modal from '../components/Modal'
 import TopBar from '../components/TopBar'
 import { useOrbit } from '../context/useOrbit'
@@ -41,6 +42,15 @@ export default function TasksView() {
       ? canEditTasksInProject(selectedProjectFilter)
       : editableProjects.length > 0
 
+  const [searchParams, setSearchParams] = useSearchParams()
+  const assigneeFilter = searchParams.get('assignee') || 'all'
+  const dueFilter = searchParams.get('due') || 'all'
+  const initialUrlTask = useMemo(() => {
+    const tid = searchParams.get('taskId')
+    return tid ? state.tasks.find((t) => t.id === tid) || null : null
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const [viewModeOverride, setViewModeOverride] = useState(null)
   const viewMode = viewModeOverride ?? (state.settings.defaultView || 'kanban')
   const setViewMode = (mode) => setViewModeOverride(mode)
@@ -50,7 +60,7 @@ export default function TasksView() {
   const [dragOverCol, setDragOverCol] = useState(null)
 
   const [showNewModal, setShowNewModal] = useState(false)
-  const [detailTaskId, setDetailTaskId] = useState(null)
+  const [detailTaskId, setDetailTaskId] = useState(() => initialUrlTask?.id || null)
   const [confirmDeleteTask, setConfirmDeleteTask] = useState(null)
   const [submitting, setSubmitting] = useState(false)
   const [commentSubmitting, setCommentSubmitting] = useState(false)
@@ -68,13 +78,17 @@ export default function TasksView() {
   const [newErrors, setNewErrors] = useState({})
 
   // Edit Task draft state
-  const [editTitle, setEditTitle] = useState('')
-  const [editDescription, setEditDescription] = useState('')
-  const [editProjectId, setEditProjectId] = useState('')
-  const [editStatus, setEditStatus] = useState('todo')
-  const [editPriority, setEditPriority] = useState('medium')
-  const [editDueDate, setEditDueDate] = useState('')
-  const [editAssigneeId, setEditAssigneeId] = useState(() => currentUserMember.id)
+  const [editTitle, setEditTitle] = useState(() => initialUrlTask?.title || '')
+  const [editDescription, setEditDescription] = useState(() => initialUrlTask?.description || '')
+  const [editProjectId, setEditProjectId] = useState(
+    () => initialUrlTask?.projectId || state.projects[0]?.id || '',
+  )
+  const [editStatus, setEditStatus] = useState(() => initialUrlTask?.status || 'todo')
+  const [editPriority, setEditPriority] = useState(() => initialUrlTask?.priority || 'medium')
+  const [editDueDate, setEditDueDate] = useState(() => initialUrlTask?.dueDate || '')
+  const [editAssigneeId, setEditAssigneeId] = useState(
+    () => initialUrlTask?.assigneeId || currentUserMember.id,
+  )
   const [editErrors, setEditErrors] = useState({})
 
   const memberMap = useMemo(
@@ -91,35 +105,68 @@ export default function TasksView() {
   )
 
   const getProjectMembers = (projectId) => {
+    const projRoster = state.projectMembersByProjectId?.[projectId]
+    if (projRoster && projRoster.length > 0) {
+      return projRoster.map((entry) => ({
+        id: entry.memberId,
+        name: entry.name,
+        email: entry.email,
+        initials: entry.initials,
+        paletteIndex: entry.paletteIndex,
+      }))
+    }
     const proj = projectMap[projectId]
+    if (proj?.memberIds?.length) {
+      return proj.memberIds.map((id) => memberMap[id]).filter(Boolean)
+    }
     const ws = proj ? workspaceMap[proj.workspaceId] : null
     if (ws?.memberIds?.length) {
-      const scoped = ws.memberIds.map((id) => memberMap[id]).filter(Boolean)
-      if (scoped.length > 0) return scoped
+      return ws.memberIds.map((id) => memberMap[id]).filter(Boolean)
     }
-    return state.members
+    return []
   }
 
   const hasActiveFilters =
-    search.trim() !== '' || selectedProjectFilter !== 'all' || priorityFilter !== 'all'
+    search.trim() !== '' ||
+    selectedProjectFilter !== 'all' ||
+    priorityFilter !== 'all' ||
+    assigneeFilter !== 'all' ||
+    dueFilter !== 'all'
 
   const clearFilters = () => {
     setSearch('')
     setSelectedProjectFilter('all')
     setPriorityFilter('all')
+    const next = new URLSearchParams(searchParams)
+    next.delete('assignee')
+    next.delete('due')
+    next.delete('projectId')
+    setSearchParams(next)
   }
 
   const filteredTasks = useMemo(() => {
     const q = search.trim().toLowerCase()
+    const todayIso = getOffsetIsoDate(0)
+    const weekEndIso = getOffsetIsoDate(7)
     return state.tasks.filter((t) => {
       if (selectedProjectFilter !== 'all' && t.projectId !== selectedProjectFilter) return false
       if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false
+      if (assigneeFilter === 'me' && t.assigneeId !== currentUserMember.id) return false
+      if (dueFilter === 'today') {
+        if (t.status === 'done' || t.dueDate !== todayIso) return false
+      } else if (dueFilter === 'overdue') {
+        if (!isTaskOverdue(t)) return false
+      } else if (dueFilter === 'upcoming') {
+        if (t.status === 'done' || !t.dueDate || t.dueDate <= todayIso || t.dueDate > weekEndIso) {
+          return false
+        }
+      }
       if (q && !t.title.toLowerCase().includes(q) && !(t.description || '').toLowerCase().includes(q)) {
         return false
       }
       return true
     })
-  }, [priorityFilter, search, selectedProjectFilter, state.tasks])
+  }, [assigneeFilter, currentUserMember.id, dueFilter, priorityFilter, search, selectedProjectFilter, state.tasks])
 
   const detailTask = useMemo(
     () => state.tasks.find((t) => t.id === detailTaskId) || null,
@@ -128,7 +175,7 @@ export default function TasksView() {
 
   const openNewTask = (status = 'todo') => {
     if (!canCreateInCurrentScope) {
-      pushToast('Access denied: Viewers have read-only access in this project.', 'error')
+      pushToast('Access denied: you do not have edit permissions in this project.', 'error')
       return
     }
     setNewTitle('')
@@ -165,13 +212,18 @@ export default function TasksView() {
     setCommentText('')
     setCommentError('')
     setEditErrors({})
+    if (searchParams.has('taskId')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('taskId')
+      setSearchParams(next)
+    }
   }
 
   const handleCreateTask = async (e) => {
     e.preventDefault()
     if (submitting) return
     if (!canEditTasksInProject(newProjectId)) {
-      setNewErrors({ projectId: 'You have read-only (Viewer) access in this project.' })
+      setNewErrors({ projectId: 'You do not have edit permissions in this project.' })
       return
     }
     const errors = {}
@@ -208,7 +260,7 @@ export default function TasksView() {
     e.preventDefault()
     if (!detailTask || submitting) return
     if (!canEditTasksInProject(detailTask.projectId)) {
-      pushToast('Access denied: Viewers have read-only access in this project.', 'error')
+      pushToast('Access denied: you do not have edit permissions in this project.', 'error')
       return
     }
     const errors = {}
@@ -247,7 +299,7 @@ export default function TasksView() {
     if (taskId) {
       const target = state.tasks.find((t) => t.id === taskId)
       if (target && !canEditTasksInProject(target.projectId)) {
-        pushToast('Access denied: Viewers cannot move tasks in this project.', 'error')
+        pushToast('Access denied: you cannot move tasks in this project.', 'error')
       } else {
         moveTask(taskId, statusId)
       }
@@ -258,7 +310,7 @@ export default function TasksView() {
 
   const stepStatus = (task, direction) => {
     if (!canEditTasksInProject(task.projectId)) {
-      pushToast('Access denied: Viewers cannot move tasks in this project.', 'error')
+      pushToast('Access denied: you cannot move tasks in this project.', 'error')
       return
     }
     const idx = TASK_STATUSES.findIndex((s) => s.id === task.status)
@@ -344,20 +396,48 @@ export default function TasksView() {
             </button>
           ) : state.projects.length > 0 ? (
             <span className="permission-note">
-              <i className="fa-solid fa-eye"></i> {selectedProjectRole || 'Viewer'} read-only
+              <i className="fa-solid fa-lock"></i> {selectedProjectRole || 'Restricted'}
             </span>
           ) : null
         }
       />
 
-      {selectedProjectFilter !== 'all' && selectedProjectRole === 'Viewer' && (
+      {selectedProjectFilter !== 'all' && !projectMap[selectedProjectFilter] && (
         <div className="readonly-banner" role="status">
-          <i className="fa-solid fa-eye"></i>
+          <i className="fa-solid fa-lock"></i>
           <span>
-            You have <strong>Viewer (read-only)</strong> access in{' '}
-            <strong>{projectMap[selectedProjectFilter]?.name || 'this project'}</strong>. Creating,
-            editing, moving tasks, and posting comments are disabled.
+            This project is private or unavailable. Only added project members can access its tasks.
           </span>
+        </div>
+      )}
+
+      {(assigneeFilter === 'me' || dueFilter !== 'all') && (
+        <div className="readonly-banner" role="status" style={{ justifyContent: 'space-between' }}>
+          <span>
+            <i className="fa-solid fa-filter"></i> Filtered view:{' '}
+            {assigneeFilter === 'me' ? 'Assigned to me' : 'All assignees'}
+            {dueFilter !== 'all'
+              ? ` • ${
+                  dueFilter === 'today'
+                    ? 'Due Today'
+                    : dueFilter === 'overdue'
+                      ? 'Overdue'
+                      : 'Upcoming (Next 7 days)'
+                }`
+              : ''}
+          </span>
+          <button
+            type="button"
+            className="text-link-btn"
+            onClick={() => {
+              const next = new URLSearchParams(searchParams)
+              next.delete('assignee')
+              next.delete('due')
+              setSearchParams(next)
+            }}
+          >
+            Show all tasks
+          </button>
         </div>
       )}
 
@@ -777,8 +857,7 @@ export default function TasksView() {
             <div className="readonly-banner" role="status">
               <i className="fa-solid fa-lock"></i>
               <span>
-                Read-only access (Viewer): you cannot edit this task or post comments in this
-                project.
+                Read-only access: you do not have edit permissions in this project.
               </span>
             </div>
           )}
@@ -969,7 +1048,7 @@ export default function TasksView() {
             ) : (
               <span className="permission-note">
                 <i className="fa-solid fa-lock"></i>{' '}
-                {canEditDetail ? 'Only project Owner/Admin can delete' : 'Viewer read-only'}
+                {canEditDetail ? 'Only Project Admins can delete' : 'Read-only access'}
               </span>
             )}
             <div className="modal-footer-right">

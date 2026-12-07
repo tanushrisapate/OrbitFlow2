@@ -23,8 +23,8 @@ class SettingsService:
         self.authz = authz
 
     @staticmethod
-    def _default_role_for_member(member: Member) -> str:
-        return "Workspace Owner" if member.id == DEFAULT_OWNER_ID else member.role
+    def _default_role_for_member(_member: Member) -> str:
+        return "Member"
 
     def get_or_create_settings(
         self, *, actor_member_id: str | None = None

@@ -93,8 +93,14 @@ def _demo_member_specs() -> list[dict]:
 
 
 def _ws_memberships(
-    ws_id: str, owner_id: str, member_ids: list[str], members: dict[str, Member]
+    ws_id: str,
+    owner_id: str,
+    member_ids: list[str],
+    members: dict[str, Member],
+    *,
+    admin_ids: set[str] | None = None,
 ) -> list[WorkspaceMember]:
+    admins = admin_ids or set()
     return [
         WorkspaceMember(
             workspace_id=ws_id,
@@ -103,7 +109,7 @@ def _ws_memberships(
                 "Owner"
                 if mid == owner_id
                 else "Admin"
-                if members[mid].role == "Admin"
+                if mid in admins
                 else "Member"
             ),
         )
@@ -113,21 +119,19 @@ def _ws_memberships(
 
 
 def _proj_memberships(
-    proj_id: str, owner_id: str, member_ids: list[str], members: dict[str, Member]
+    proj_id: str,
+    admin_ids: list[str] | set[str],
+    member_ids: list[str],
+    members: dict[str, Member],
 ) -> list[ProjectMember]:
-    ordered_ids = [owner_id, *[mid for mid in member_ids if mid != owner_id]]
+    admins = set(admin_ids)
+    ordered_ids = [*[mid for mid in admin_ids if mid in members], *[mid for mid in member_ids if mid not in admins]]
     return [
         ProjectMember(
             id=make_id("pm"),
             project_id=proj_id,
             member_id=mid,
-            role=(
-                "Owner"
-                if mid == owner_id
-                else "Admin"
-                if members[mid].role == "Admin"
-                else "Member"
-            ),
+            role="Admin" if mid in admins else "Member",
         )
         for mid in ordered_ids
         if mid in members
@@ -156,6 +160,7 @@ def _seed_owner_demo_slice(
                 "m-ts",
                 ["m-ts", "m-rs", "m-aa", "m-nk", "m-ap", "m-ps"],
                 members,
+                admin_ids={"m-nk"},
             ),
         ),
         Workspace(
@@ -217,7 +222,7 @@ def _seed_owner_demo_slice(
             variant="green",
             created_at=days_ago(14),
             memberships=_proj_memberships(
-                "proj-website", "m-ts", ["m-ts", "m-aa", "m-rs", "m-ps", "m-nk"], members
+                "proj-website", ["m-ts"], ["m-ts", "m-aa", "m-rs", "m-ps", "m-nk"], members
             ),
         ),
         Project(
@@ -230,7 +235,7 @@ def _seed_owner_demo_slice(
             variant="green",
             created_at=days_ago(11),
             memberships=_proj_memberships(
-                "proj-orbitflow", "m-ts", ["m-ts", "m-nk", "m-rs", "m-aa"], members
+                "proj-orbitflow", ["m-ts"], ["m-ts", "m-nk", "m-rs", "m-aa"], members
             ),
         ),
         Project(
@@ -243,7 +248,7 @@ def _seed_owner_demo_slice(
             variant="yellow",
             created_at=days_ago(10),
             memberships=_proj_memberships(
-                "proj-mobile", "m-ts", ["m-ts", "m-ps", "m-rs", "m-ap"], members
+                "proj-mobile", ["m-nk"], ["m-nk", "m-ts", "m-ps", "m-rs", "m-ap"], members
             ),
         ),
         Project(
@@ -256,7 +261,7 @@ def _seed_owner_demo_slice(
             variant="green",
             created_at=days_ago(8),
             memberships=_proj_memberships(
-                "proj-onboarding", "m-ts", ["m-ts", "m-aa", "m-ps", "m-rs"], members
+                "proj-onboarding", ["m-ts"], ["m-ts", "m-aa", "m-ps", "m-rs"], members
             ),
         ),
         Project(
@@ -269,7 +274,7 @@ def _seed_owner_demo_slice(
             variant="yellow",
             created_at=days_ago(6),
             memberships=_proj_memberships(
-                "proj-aidash", "m-ts", ["m-ts", "m-aa", "m-nk"], members
+                "proj-aidash", ["m-ts"], ["m-ts", "m-aa", "m-nk"], members
             ),
         ),
         Project(
@@ -282,7 +287,7 @@ def _seed_owner_demo_slice(
             variant="green",
             created_at=days_ago(5),
             memberships=_proj_memberships(
-                "proj-fitcheck", "m-ts", ["m-ts", "m-ps", "m-ap"], members
+                "proj-fitcheck", ["m-ts"], ["m-ts", "m-ps", "m-ap"], members
             ),
         ),
     ]
@@ -466,7 +471,7 @@ def _seed_owner_demo_slice(
                 member_id=DEFAULT_OWNER_ID,
                 user_name="Tanushri Sapate",
                 user_email="tanushri@orbitflow.com",
-                user_role="Workspace Owner",
+                user_role="Member",
                 default_view="kanban",
                 show_toasts=True,
                 compact_cards=False,
