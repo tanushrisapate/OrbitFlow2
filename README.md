@@ -587,15 +587,18 @@ The automated test suites cover:
 
 | Check | Result |
 |---|---|
-| Backend tests (`pytest -v` on SQLite) | 46 passed |
-| Backend tests (`pytest -v` on PostgreSQL 17) | 46 passed |
-| Alembic migrations (`upgrade` / `downgrade` / `check`) | Passed (`33ad0be21921 (head)`) |
+| Backend tests (`pytest -v` on PostgreSQL 17.9) | 55 passed |
+| Backend tests (`pytest -v` on SQLite) | 55 passed |
+| Alembic migrations (`upgrade` / `downgrade` / `check`, PostgreSQL 17.9 fresh & incremental from `33ad0be21921`) | Passed (`5bd33703fc6e (head)`) |
+| Latest Alembic migration revisions | `8bc99d28ce4b` -> `45e1a1da9f8a` -> `5bd33703fc6e` |
 | Frontend lint (`oxlint`) | 0 warnings, 0 errors |
 | Frontend production build (`vite build`) | Passed |
-| Playwright E2E suite (`npm run test:e2e`, Chromium) | 2 passed |
-| GitHub Actions CI (`OrbitFlow2 CI`) | Passed on `0ddec13` |
+| Playwright E2E suite (`npm run test:e2e`, Chromium) | 5 passed |
+| GitHub Actions CI (`OrbitFlow2 CI`) | Passed on `8dd8ac8` (run `47778463421`) |
+| Production Supabase Alembic revision | Verified at `5bd33703fc6e (head)` (`8bc99d28ce4b`, `45e1a1da9f8a`, `5bd33703fc6e`) |
+| Production live verification | Login, logout, page loading, create, and delete operations tested successfully |
 
-*These results describe the latest executed development and CI verification prior to this README update.*
+*These results reflect the latest verified local, GitHub Actions CI, and production Supabase migration and functional checks.*
 
 ---
 
@@ -626,7 +629,7 @@ For production deployment configuration (required environment variables, Resend 
 | 5 | Frontend and backend integration | Completed |
 | 6 | Email verification, password reset & security hardening | Completed |
 | 7 | CI/CD & automated testing | Completed |
-| 8 | Production deployment | Upcoming |
+| 8 | Production deployment | Completed (Vercel + Render live; production Supabase verified at `5bd33703fc6e (head)`) |
 
 ---
 
@@ -634,7 +637,6 @@ For production deployment configuration (required environment variables, Resend 
 
 Potential areas for further development:
 
-- Production deployment and managed database hosting.
 - Real-time collaboration and notifications.
 - File attachments for tasks and projects.
 - Advanced analytics and reporting.

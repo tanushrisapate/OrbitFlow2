@@ -9,8 +9,13 @@
 *.db
 *.sqlite
 *.sqlite3
+*.dump
+*.sql
+*.bak
 *.log
 
 # OS & editor junk
 .DS_Store
 Thumbs.db
+
+/database-backups/
