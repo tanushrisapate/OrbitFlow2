@@ -355,8 +355,7 @@ export default function WorkspacesView() {
 
                   <button
                     type="button"
-                    className="btn-secondary"
-                    style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                    className="btn-secondary btn-sm"
                     onClick={(e) => {
                       e.stopPropagation()
                       openMembersModal(ws)

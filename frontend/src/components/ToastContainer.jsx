@@ -19,7 +19,12 @@ export default function ToastContainer() {
             }
           ></i>
           <span>{toast.message}</span>
-          <button type="button" aria-label="Dismiss notification" onClick={() => dismissToast(toast.id)}>
+          <button
+            type="button"
+            className="toast-close-btn"
+            aria-label="Dismiss notification"
+            onClick={() => dismissToast(toast.id)}
+          >
             <i className="fa-solid fa-xmark"></i>
           </button>
         </div>

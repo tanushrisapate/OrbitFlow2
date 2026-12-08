@@ -321,8 +321,7 @@ export default function MembersView() {
                         {!isWsOwner ? (
                           <button
                             type="button"
-                            className="btn-secondary"
-                            style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                            className="btn-secondary btn-sm"
                             onClick={() => removeWorkspaceMember(selectedWorkspace.id, member.id)}
                           >
                             Remove

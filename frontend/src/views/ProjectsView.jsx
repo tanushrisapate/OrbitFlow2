@@ -505,8 +505,7 @@ export default function ProjectsView() {
                 >
                   <button
                     type="button"
-                    className="btn-secondary"
-                    style={{ padding: '6px 10px', fontSize: '0.78rem' }}
+                    className="btn-secondary btn-sm"
                     aria-label={`Members for ${project.name}`}
                     onClick={() => openMembersModal(project)}
                   >
