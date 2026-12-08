@@ -9,31 +9,26 @@ const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim()
 const PASSWORD_RULES = [
   {
     id: 'length',
-    label: 'At least 8 characters',
     missingText: 'at least 8 characters',
     test: (v) => v.length >= 8,
   },
   {
     id: 'uppercase',
-    label: 'One uppercase letter (A-Z)',
     missingText: 'one uppercase letter (A-Z)',
     test: (v) => /[A-Z]/.test(v),
   },
   {
     id: 'lowercase',
-    label: 'One lowercase letter (a-z)',
     missingText: 'one lowercase letter (a-z)',
     test: (v) => /[a-z]/.test(v),
   },
   {
     id: 'number',
-    label: 'One number (0-9)',
     missingText: 'one number (0-9)',
     test: (v) => /[0-9]/.test(v),
   },
   {
     id: 'special',
-    label: 'One special character (e.g. @, #, $, !, %)',
     missingText: 'one special character (e.g. @, #, $, !, %)',
     test: (v) => /[^A-Za-z0-9\s]/.test(v),
   },
@@ -310,7 +305,6 @@ export default function AuthScreen({ initialMode = 'login' }) {
                   ? 'Min. 8 chars, A-Z, a-z, 0-9 & symbol'
                   : 'Enter your password'
               }
-              aria-describedby={mode === 'register' ? 'auth-password-requirements' : undefined}
               value={password}
               onChange={(e) => {
                 const nextPassword = e.target.value
@@ -325,37 +319,6 @@ export default function AuthScreen({ initialMode = 'login' }) {
               }}
             />
             {fieldErrors.password && <p className="form-error">{fieldErrors.password}</p>}
-            {mode === 'register' && (
-              <div
-                id="auth-password-requirements"
-                className="auth-password-rules"
-                aria-live="polite"
-              >
-                <p className="auth-password-rules-title">Password requirements:</p>
-                <ul className="auth-password-rules-list">
-                  {PASSWORD_RULES.map((rule) => {
-                    const met = password.length > 0 && rule.test(password)
-                    const showMissing = !met && (password.length > 0 || Boolean(fieldErrors.password))
-                    const itemStateClass = met
-                      ? 'is-met'
-                      : showMissing
-                        ? 'is-missing'
-                        : 'is-pending'
-                    const iconClass = met
-                      ? 'fa-solid fa-circle-check'
-                      : showMissing
-                        ? 'fa-solid fa-circle-xmark'
-                        : 'fa-regular fa-circle'
-                    return (
-                      <li key={rule.id} className={`auth-password-rule ${itemStateClass}`}>
-                        <i className={iconClass} aria-hidden="true"></i>
-                        <span>{rule.label}</span>
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            )}
           </div>
 
           <button

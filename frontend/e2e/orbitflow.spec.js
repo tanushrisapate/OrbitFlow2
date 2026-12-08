@@ -33,8 +33,8 @@ test.describe('OrbitFlow2 End-to-End Regression & Security', () => {
     await expect(page.getByRole('button', { name: /Continue with Google/i })).toBeVisible()
     await page.getByRole('tab', { name: 'Create Account' }).click()
 
-    // Form validation check on empty submit & weak password
-    await expect(page.locator('#auth-password-requirements')).toBeVisible()
+    // Form validation check on empty submit & weak password (without visible checklist text)
+    await expect(page.locator('#auth-password-requirements')).toHaveCount(0)
     await page.locator('form button[type="submit"]').click()
     await expect(page.getByText('Full name must be at least 2 characters.')).toBeVisible()
 
