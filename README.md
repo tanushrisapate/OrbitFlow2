@@ -53,13 +53,10 @@ The application follows a layered backend architecture with separate API, servic
 - Done
 
 ### 4. Authentication and Security
-- User registration with mandatory email verification (unverified accounts are restricted from protected endpoints).
-- Single-use SHA-256 hashed verification tokens (`24` hour default expiry) and anti-enumeration resend flow.
-- Forgot password and reset password flow with `20` minute single-use hashed tokens and full refresh-session revocation.
-- Password hashing using Argon2id.
+- **Continue with Google** via Google OAuth 2.0 ID token verification on the backend (`google-auth`), validating signature, issuer, audience, expiration, and `email_verified=true`, identifying users by stable `sub`, and linking matching verified email accounts securely.
+- Email + password registration and sign-in with Argon2id password hashing (without mandatory email verification).
 - JWT-based access authentication with short-lived access tokens and HttpOnly refresh-token rotation + replay detection.
-- Configurable email provider abstraction (`local` development file outbox or production `resend` HTTPS API via official Resend Python SDK).
-- Auth endpoint sliding-window rate limiting across registration, verification, login, refresh, and password recovery.
+- Auth endpoint sliding-window rate limiting across registration, password login, Google sign-in, and session refresh/logout.
 
 ### 5. Role-Based Access Control (RBAC)
 
@@ -388,18 +385,12 @@ REFRESH_TOKEN_EXPIRE_DAYS=7
 
 CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 
-FRONTEND_BASE_URL=http://localhost:5173
+GOOGLE_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
 
-EMAIL_PROVIDER=local
-
-EMAIL_FROM=no-reply@orbitflow.local
-
-EMAIL_VERIFICATION_EXPIRE_HOURS=24
-
-PASSWORD_RESET_EXPIRE_MINUTES=20
+GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 ```
 
-In development, `EMAIL_PROVIDER=local` writes verification and password-reset emails as JSON files to `backend/.dev_emails/` without logging tokens. In production (`APP_ENV=production`), `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, and `EMAIL_FROM` are required so transactional emails are sent over HTTPS via the Resend API.
+For Google Sign-In in the frontend, also set `VITE_GOOGLE_CLIENT_ID` in `frontend/.env.local` to match `GOOGLE_CLIENT_ID`.
 
 Replace the example credentials and secret with your local values.
 
@@ -529,12 +520,9 @@ The REST API is versioned under:
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/auth/register` | Register a new unverified account and send verification email |
-| POST | `/auth/verify-email` | Verify account ownership using single-use verification token |
-| POST | `/auth/resend-verification` | Resend email verification link (anti-enumeration response) |
-| POST | `/auth/forgot-password` | Request a password reset email (anti-enumeration response) |
-| POST | `/auth/reset-password` | Reset password with single-use token and revoke all sessions |
-| POST | `/auth/login` | Authenticate a verified user |
+| POST | `/auth/register` | Register a new email/password account and start an authenticated session |
+| POST | `/auth/login` | Authenticate with email and password |
+| POST | `/auth/google` | Authenticate or register via verified Google OAuth 2.0 ID token |
 | POST | `/auth/refresh` | Refresh the access token |
 | POST | `/auth/logout` | Revoke the refresh session |
 | GET | `/auth/me` | Get the authenticated user |
@@ -575,12 +563,11 @@ Orbit Flow uses Pytest for backend testing, Oxlint + Vite for frontend verificat
 
 The automated test suites cover:
 
-- Registration, mandatory email verification, invited `Member` isolation, and anti-enumeration resend flow.
-- Forgot password and reset password single-use tokens, session revocation, and password rejection.
+- Registration, password login, Google OAuth 2.0 ID token verification, account linking by `sub`/email, and disabled email-reset endpoints.
 - Password hashing (Argon2id), JWT validation, HttpOnly refresh-token rotation, replay detection, and sliding-window rate limiting.
 - Workspace-level and project-level RBAC (`Owner`, `Admin`, `Member`, `Viewer`) and cross-tenant IDOR isolation.
 - Project, task, and comment CRUD, analytics, user-scoped notifications/settings, and zero-workspace onboarding.
-- Production hardening config validation (Resend HTTPS config, `FRONTEND_BASE_URL`, `CORS_ORIGINS`, `SameSite=None; Secure` cookies).
+- Production hardening config validation (`DATABASE_URL` SSL, `CORS_ORIGINS`, `SameSite=None; Secure` cookies).
 - Alembic migration upgrades/downgrades and PostgreSQL persistence.
 
 ### Latest Verification
@@ -607,14 +594,12 @@ The automated test suites cover:
 Security is enforced at the backend level:
 
 - Passwords are hashed using Argon2id.
-- New accounts require email verification before signing in or accessing protected endpoints; invited `Member` records are linked only after verification.
-- Email verification (`24h` default) and password reset (`20m` default) tokens are single-use, cryptographically random, stored only as SHA-256 hashes, and never logged or returned in API responses.
-- Password reset revokes all active refresh sessions and clears cookies.
+- Google Sign-In verifies ID token signatures, issuer, audience, expiration, and `email_verified=true` strictly on the backend.
 - Access tokens use short-lived JWT authentication; refresh tokens use HttpOnly cookies with rotation and replay detection.
 - Workspace-level and project-level RBAC are enforced by centralized backend authorization services.
-- Environment secrets are kept outside version control (`backend/.env`, `frontend/.env.local`, `backend/.dev_emails/`).
+- Environment secrets are kept outside version control (`backend/.env`, `frontend/.env.local`).
 
-For production deployment configuration (required environment variables, Resend HTTPS email setup, least-privilege PostgreSQL roles, and backup/recovery guidance), see [`docs/production-security.md`](docs/production-security.md).
+For production deployment configuration (required environment variables, Google OAuth settings, least-privilege PostgreSQL roles, and backup/recovery guidance), see [`docs/production-security.md`](docs/production-security.md).
 
 ---
 

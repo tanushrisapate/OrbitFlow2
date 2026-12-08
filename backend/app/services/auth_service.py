@@ -1,9 +1,9 @@
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import logging
 
 from app.core.config import get_settings
 from app.core.exceptions import (
-    BadRequestError,
     ConflictError,
     ForbiddenError,
     ServiceUnavailableError,
@@ -18,44 +18,28 @@ from app.core.security import (
     hash_token,
     verify_password,
 )
-from app.models import (
-    EmailVerificationToken,
-    Member,
-    PasswordResetToken,
-    RefreshToken,
-    User,
-)
-from app.repositories import (
-    EmailVerificationTokenRepository,
-    MemberRepository,
-    PasswordResetTokenRepository,
-    RefreshTokenRepository,
-    UserRepository,
-)
+from app.models import Member, RefreshToken, User
+from app.repositories import MemberRepository, RefreshTokenRepository, UserRepository
 from app.schemas import (
     AuthResponse,
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     LoginRequest,
     MessageResponse,
     RegisterRequest,
-    RegisterResponse,
     RegisterSessionResponse,
-    ResendVerificationRequest,
     ResetPasswordRequest,
     UserResponse,
-    VerifyEmailRequest,
 )
 from app.seed import get_initials, make_id
 from app.services.activity_service import ActivityService
-from app.services.email_service import EmailDeliveryError, EmailService
+from app.services.google_auth import GoogleIdentity, verify_google_id_token
 
 logger = logging.getLogger("orbitflow.auth")
 
-RESEND_VERIFICATION_MESSAGE = (
-    "If an unverified account exists for that email, a verification link has been sent."
-)
-FORGOT_PASSWORD_MESSAGE = (
-    "If an account exists for that email, a password reset link has been sent."
+PASSWORD_RESET_DISABLED_MESSAGE = (
+    "Password reset via email is unavailable because outbound email delivery is disabled. "
+    "Sign in with Google or use your existing password."
 )
 
 
@@ -64,7 +48,7 @@ def _ensure_utc(dt: datetime) -> datetime:
 
 
 class AuthService:
-    """Business logic for registration, email verification, password reset, JWT auth, and refresh rotation."""
+    """Business logic for registration, password login, Google OAuth, JWT auth, and refresh rotation."""
 
     def __init__(
         self,
@@ -72,17 +56,13 @@ class AuthService:
         refresh_token_repo: RefreshTokenRepository,
         member_repo: MemberRepository,
         activity_service: ActivityService,
-        verification_token_repo: EmailVerificationTokenRepository | None = None,
-        password_reset_token_repo: PasswordResetTokenRepository | None = None,
-        email_service: EmailService | None = None,
+        google_token_verifier: Callable[[str], GoogleIdentity] | None = None,
     ) -> None:
         self.user_repo = user_repo
         self.refresh_token_repo = refresh_token_repo
         self.member_repo = member_repo
         self.activity_service = activity_service
-        self.verification_token_repo = verification_token_repo
-        self.password_reset_token_repo = password_reset_token_repo
-        self.email_service = email_service
+        self.google_token_verifier = google_token_verifier or verify_google_id_token
 
     def _issue_tokens(self, user: User) -> tuple[AuthResponse, str]:
         settings = get_settings()
@@ -109,31 +89,6 @@ class AuthService:
                 user=UserResponse.model_validate(user),
             ),
             raw_refresh,
-        )
-
-    def _create_and_send_verification(self, user: User) -> None:
-        if self.verification_token_repo is None or self.email_service is None:
-            raise ServiceUnavailableError("Email verification is not configured.")
-        settings = get_settings()
-        now = datetime.now(timezone.utc)
-        self.verification_token_repo.invalidate_unused_for_user(user.id, now)
-        raw_token = generate_refresh_token()
-        record = EmailVerificationToken(
-            id=make_id("evt"),
-            user_id=user.id,
-            token_hash=hash_token(raw_token),
-            expires_at=now + timedelta(hours=settings.email_verification_expire_hours),
-        )
-        self.verification_token_repo.add(record)
-        self.user_repo.db.flush()
-
-        base_url = settings.frontend_base_url.rstrip("/")
-        verify_url = f"{base_url}/verify-email?token={raw_token}"
-        self.email_service.send_verification_email(
-            to_email=user.email,
-            full_name=user.full_name,
-            verify_url=verify_url,
-            expires_hours=settings.email_verification_expire_hours,
         )
 
     def _link_or_create_member_for_user(
@@ -167,211 +122,122 @@ class AuthService:
             existing_owner = self.user_repo.get_by_member_id(member.id)
             if existing_owner is not None and existing_owner.id != user.id:
                 raise ConflictError(
-                    "This email is already associated with another verified account."
+                    "This email is already associated with another account."
                 )
         user.member_id = member.id
+
+    def _mark_verified_and_link_member(self, user: User, activity_message: str) -> None:
+        if not user.is_verified:
+            user.is_verified = True
+            user.verified_at = datetime.now(timezone.utc)
+        if user.member_id is None:
+            self._link_or_create_member_for_user(user, activity_message)
 
     def register(
         self,
         payload: RegisterRequest,
-    ) -> tuple[RegisterResponse | RegisterSessionResponse, str | None]:
+    ) -> tuple[RegisterSessionResponse, str]:
         clean_email = str(payload.email).strip().lower()
         if self.user_repo.get_by_email(clean_email) is not None:
             raise ConflictError("An account with this email already exists.")
 
-        settings = get_settings()
-        if not settings.require_email_verification:
-            now = datetime.now(timezone.utc)
-            user = User(
-                id=make_id("usr"),
-                email=clean_email,
-                full_name=payload.full_name,
-                password_hash=hash_password(payload.password),
-                is_active=True,
-                is_verified=True,
-                verified_at=now,
-                member_id=None,
-            )
-            self.user_repo.add(user)
-            self.user_repo.db.flush()
-            self._link_or_create_member_for_user(user, "registered")
-            self.user_repo.db.flush()
-            auth_response, raw_refresh = self._issue_tokens(user)
-            return (
-                RegisterSessionResponse(
-                    detail="Registration successful. You are now signed in.",
-                    email=user.email,
-                    verification_required=False,
-                    access_token=auth_response.access_token,
-                    token_type=auth_response.token_type,
-                    expires_in=auth_response.expires_in,
-                    user=auth_response.user,
-                ),
-                raw_refresh,
-            )
-
+        now = datetime.now(timezone.utc)
         user = User(
             id=make_id("usr"),
             email=clean_email,
             full_name=payload.full_name,
             password_hash=hash_password(payload.password),
             is_active=True,
-            is_verified=False,
-            verified_at=None,
+            is_verified=True,
+            verified_at=now,
             member_id=None,
         )
         self.user_repo.add(user)
-        try:
-            self._create_and_send_verification(user)
-        except EmailDeliveryError as exc:
-            self.user_repo.db.rollback()
-            raise ServiceUnavailableError(
-                "Unable to send verification email right now. Please try again shortly."
-            ) from exc
-
-        self.user_repo.commit()
-        self.user_repo.refresh(user)
+        self.user_repo.db.flush()
+        self._link_or_create_member_for_user(user, "registered")
+        self.user_repo.db.flush()
+        auth_response, raw_refresh = self._issue_tokens(user)
         return (
-            RegisterResponse(
-                detail="Registration successful. Please verify your email address before signing in.",
+            RegisterSessionResponse(
+                detail="Registration successful. You are now signed in.",
                 email=user.email,
-                verification_required=True,
-                user=UserResponse.model_validate(user),
+                verification_required=False,
+                access_token=auth_response.access_token,
+                token_type=auth_response.token_type,
+                expires_in=auth_response.expires_in,
+                user=auth_response.user,
             ),
-            None,
+            raw_refresh,
         )
-
-    def verify_email(self, payload: VerifyEmailRequest) -> MessageResponse:
-        if self.verification_token_repo is None:
-            raise ServiceUnavailableError("Email verification is not configured.")
-        now = datetime.now(timezone.utc)
-        token_hash = hash_token(payload.token)
-        record = self.verification_token_repo.get_by_token_hash(
-            token_hash, for_update=True
-        )
-        if record is None or record.used_at is not None:
-            raise BadRequestError("Verification link is invalid or has already been used.")
-        if _ensure_utc(record.expires_at) <= now:
-            raise BadRequestError("Verification link has expired. Please request a new one.")
-
-        user = self.user_repo.get_by_id(record.user_id)
-        if user is None:
-            raise BadRequestError("Verification link is invalid.")
-        if not user.is_active:
-            raise ForbiddenError("Account is inactive.")
-
-        record.used_at = now
-        self.verification_token_repo.invalidate_unused_for_user(user.id, now)
-
-        if not user.is_verified:
-            user.is_verified = True
-            user.verified_at = now
-
-        self._link_or_create_member_for_user(user, "registered and verified email")
-
-        self.user_repo.commit()
-        return MessageResponse(detail="Email verified successfully. You can now sign in.")
-
-    def resend_verification(self, payload: ResendVerificationRequest) -> MessageResponse:
-        clean_email = str(payload.email).strip().lower()
-        user = self.user_repo.get_by_email(clean_email)
-        if user is None or not user.is_active or user.is_verified:
-            return MessageResponse(detail=RESEND_VERIFICATION_MESSAGE)
-
-        try:
-            self._create_and_send_verification(user)
-        except EmailDeliveryError:
-            # Roll back and keep generic response so email delivery errors never reveal account existence.
-            self.user_repo.db.rollback()
-            logger.warning("Verification email delivery failed during resend request.")
-            return MessageResponse(detail=RESEND_VERIFICATION_MESSAGE)
-
-        self.user_repo.commit()
-        return MessageResponse(detail=RESEND_VERIFICATION_MESSAGE)
 
     def forgot_password(self, payload: ForgotPasswordRequest) -> MessageResponse:
-        if self.password_reset_token_repo is None or self.email_service is None:
-            return MessageResponse(detail=FORGOT_PASSWORD_MESSAGE)
-
-        clean_email = str(payload.email).strip().lower()
-        user = self.user_repo.get_by_email(clean_email)
-        if user is None or not user.is_active:
-            return MessageResponse(detail=FORGOT_PASSWORD_MESSAGE)
-
-        settings = get_settings()
-        now = datetime.now(timezone.utc)
-        self.password_reset_token_repo.invalidate_unused_for_user(user.id, now)
-        raw_token = generate_refresh_token()
-        reset_record = PasswordResetToken(
-            id=make_id("prt"),
-            user_id=user.id,
-            token_hash=hash_token(raw_token),
-            expires_at=now + timedelta(minutes=settings.password_reset_expire_minutes),
-        )
-        self.password_reset_token_repo.add(reset_record)
-        self.user_repo.db.flush()
-
-        base_url = settings.frontend_base_url.rstrip("/")
-        reset_url = f"{base_url}/reset-password?token={raw_token}"
-        try:
-            self.email_service.send_password_reset_email(
-                to_email=user.email,
-                full_name=user.full_name,
-                reset_url=reset_url,
-                expires_minutes=settings.password_reset_expire_minutes,
-            )
-        except EmailDeliveryError:
-            # Roll back without revealing account existence or error specifics to caller.
-            self.user_repo.db.rollback()
-            logger.warning("Password reset email delivery failed for a user request.")
-            return MessageResponse(detail=FORGOT_PASSWORD_MESSAGE)
-
-        self.user_repo.commit()
-        return MessageResponse(detail=FORGOT_PASSWORD_MESSAGE)
+        raise ServiceUnavailableError(PASSWORD_RESET_DISABLED_MESSAGE)
 
     def reset_password(self, payload: ResetPasswordRequest) -> MessageResponse:
-        if self.password_reset_token_repo is None:
-            raise ServiceUnavailableError("Password reset is not configured.")
-
-        now = datetime.now(timezone.utc)
-        token_hash = hash_token(payload.token)
-        record = self.password_reset_token_repo.get_by_token_hash(
-            token_hash, for_update=True
-        )
-        if record is None or record.used_at is not None:
-            raise BadRequestError("Password reset link is invalid or has already been used.")
-        if _ensure_utc(record.expires_at) <= now:
-            raise BadRequestError("Password reset link has expired. Please request a new one.")
-
-        user = self.user_repo.get_by_id(record.user_id)
-        if user is None:
-            raise BadRequestError("Password reset link is invalid.")
-        if not user.is_active:
-            raise ForbiddenError("Account is inactive.")
-
-        user.password_hash = hash_password(payload.new_password)
-        record.used_at = now
-        self.password_reset_token_repo.invalidate_unused_for_user(user.id, now)
-        self.refresh_token_repo.revoke_all_for_user(user.id, now)
-        self.user_repo.commit()
-        return MessageResponse(
-            detail="Password has been reset successfully. You can now sign in with your new password."
-        )
+        raise ServiceUnavailableError(PASSWORD_RESET_DISABLED_MESSAGE)
 
     def login(self, payload: LoginRequest) -> tuple[AuthResponse, str]:
         clean_email = str(payload.email).strip().lower()
         user = self.user_repo.get_by_email(clean_email)
-        if user is None:
+        if user is None or user.password_hash is None:
             dummy_verify_password(payload.password)
             raise UnauthorizedError("Invalid email or password.")
         if not verify_password(payload.password, user.password_hash):
             raise UnauthorizedError("Invalid email or password.")
         if not user.is_active:
             raise ForbiddenError("Account is inactive.")
-        if not user.is_verified:
-            raise ForbiddenError(
-                "Please verify your email address before signing in."
+        self._mark_verified_and_link_member(user, "activated workspace membership")
+        self.user_repo.db.flush()
+        return self._issue_tokens(user)
+
+    def google_login(self, payload: GoogleLoginRequest) -> tuple[AuthResponse, str]:
+        identity = self.google_token_verifier(payload.id_token)
+        if not identity.email_verified:
+            raise UnauthorizedError(
+                "Google account email address must be verified before signing in."
             )
+
+        user = self.user_repo.get_by_google_sub(identity.sub)
+        if user is not None:
+            if not user.is_active:
+                raise ForbiddenError("Account is inactive.")
+            self._mark_verified_and_link_member(user, "signed in with Google")
+            self.user_repo.db.flush()
+            return self._issue_tokens(user)
+
+        clean_email = identity.email.strip().lower()
+        existing_user = self.user_repo.get_by_email(clean_email)
+        if existing_user is not None:
+            if not existing_user.is_active:
+                raise ForbiddenError("Account is inactive.")
+            if (
+                existing_user.google_sub is not None
+                and existing_user.google_sub != identity.sub
+            ):
+                raise ConflictError(
+                    "This email address is already linked to a different Google account."
+                )
+            existing_user.google_sub = identity.sub
+            self._mark_verified_and_link_member(existing_user, "linked Google account")
+            self.user_repo.db.flush()
+            return self._issue_tokens(existing_user)
+
+        now = datetime.now(timezone.utc)
+        user = User(
+            id=make_id("usr"),
+            email=clean_email,
+            full_name=identity.full_name,
+            password_hash=None,
+            google_sub=identity.sub,
+            is_active=True,
+            is_verified=True,
+            verified_at=now,
+            member_id=None,
+        )
+        self.user_repo.add(user)
+        self.user_repo.db.flush()
+        self._link_or_create_member_for_user(user, "joined with Google")
+        self.user_repo.db.flush()
         return self._issue_tokens(user)
 
     def refresh(self, refresh_token: str) -> tuple[AuthResponse, str]:
@@ -395,8 +261,6 @@ class AuthService:
             raise UnauthorizedError("User not found.")
         if not user.is_active:
             raise ForbiddenError("Account is inactive.")
-        if not user.is_verified:
-            raise ForbiddenError("Email address is not verified.")
 
         stored.revoked_at = now
         return self._issue_tokens(user)
@@ -417,6 +281,4 @@ class AuthService:
             raise UnauthorizedError("User not found.")
         if not user.is_active:
             raise ForbiddenError("Account is inactive.")
-        if not user.is_verified:
-            raise ForbiddenError("Email address is not verified.")
         return user

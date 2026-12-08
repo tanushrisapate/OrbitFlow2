@@ -17,10 +17,6 @@ export const AUTH_VIEW_TO_PATH = {
   auth: '/login',
   login: '/login',
   register: '/register',
-  'verify-email': '/verify-email',
-  'resend-verification': '/resend-verification',
-  'forgot-password': '/forgot-password',
-  'reset-password': '/reset-password',
 }
 
 export function getSafeRedirectPath(fromLocation, fallback = '/dashboard') {

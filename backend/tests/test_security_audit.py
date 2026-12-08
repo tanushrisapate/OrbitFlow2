@@ -7,8 +7,6 @@ from app.core.database import get_db
 from app.core.security import create_access_token
 from app.main import create_app
 from app.models import User
-from app.services import InMemoryEmailProvider
-from tests.conftest import extract_latest_email_token
 
 
 def _register(client: TestClient, full_name: str, email: str, password: str = "StrongPass123!") -> tuple[dict[str, str], dict]:
@@ -17,12 +15,7 @@ def _register(client: TestClient, full_name: str, email: str, password: str = "S
         json={"fullName": full_name, "email": email, "password": password},
     )
     assert res.status_code == 201, res.text
-    token = extract_latest_email_token(client, email)
-    ver = client.post("/api/v1/auth/verify-email", json={"token": token})
-    assert ver.status_code == 200, ver.text
-    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert login.status_code == 200, login.text
-    payload = login.json()
+    payload = res.json()
     return {"Authorization": f"Bearer {payload['accessToken']}"}, payload
 
 
@@ -257,97 +250,22 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=True,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="REFRESH_COOKIE_SECURE"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
             refresh_cookie_secure=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
-        )
-    with pytest.raises(ValueError, match="EMAIL_PROVIDER"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
-            auto_seed_demo=False,
-            email_provider="local",
-        )
-    with pytest.raises(ValueError, match="RESEND_API_KEY"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
-            auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="",
-        )
-    with pytest.raises(ValueError, match="RESEND_API_KEY"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
-            auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_your_api_key",
-            email_from="no-reply@orbitflow.example.com",
-        )
-    with pytest.raises(ValueError, match="EMAIL_FROM"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
-            auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="",
-        )
-    with pytest.raises(ValueError, match="FRONTEND_BASE_URL"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="http://localhost:5173",
-            auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
-        )
-    with pytest.raises(ValueError, match="CORS_ORIGINS"):
-        Settings(
-            app_env="production",
-            secret_key="production-grade-secret-key-at-least-32-bytes",
-            cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://evil.example.com",
-            auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
         )
     with pytest.raises(ValueError, match="SQLite"):
         Settings(
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
             database_url="sqlite:///./prod.db",
         )
     with pytest.raises(ValueError, match="SSL"):
@@ -355,11 +273,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
             database_url="postgresql://user:pass@db.example.com:5432/orbitflow",
         )
     with pytest.raises(ValueError, match="DB_SSL_MODE"):
@@ -367,11 +281,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
             app_env="production",
             secret_key="production-grade-secret-key-at-least-32-bytes",
             cors_origins="https://orbitflow.example.com",
-            frontend_base_url="https://orbitflow.example.com",
             auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.example.com",
             database_url="postgresql://user:pass@db.example.com:5432/orbitflow?sslmode=require",
             db_ssl_mode="disable",
         )
@@ -380,11 +290,7 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
         app_env="production",
         secret_key="production-grade-secret-key-at-least-32-bytes",
         cors_origins="https://orbitflow.example.com",
-        frontend_base_url="https://orbitflow.example.com",
         auto_seed_demo=False,
-        email_provider="resend",
-        resend_api_key="re_test_prod_key_123456",
-        email_from="no-reply@orbitflow.example.com",
         database_url="postgresql://user:pass@db.example.com:5432/orbitflow?sslmode=require",
     )
     assert valid_url_ssl.app_env == "production"
@@ -392,17 +298,12 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "production-grade-secret-key-at-least-32-bytes")
     monkeypatch.setenv("CORS_ORIGINS", "https://orbitflow.example.com")
-    monkeypatch.setenv("FRONTEND_BASE_URL", "https://orbitflow.example.com")
     monkeypatch.setenv("AUTO_SEED_DEMO", "false")
-    monkeypatch.setenv("EMAIL_PROVIDER", "resend")
-    monkeypatch.setenv("RESEND_API_KEY", "re_test_prod_key_123456")
-    monkeypatch.setenv("EMAIL_FROM", "no-reply@orbitflow.example.com")
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db.example.com:5432/orbitflow")
     monkeypatch.setenv("DB_SSL_MODE", "require")
     get_settings.cache_clear()
     try:
         prod_app = create_app(init_db_on_startup=False)
-        prod_app.state.email_provider = InMemoryEmailProvider()
 
         def override_get_db():
             db = db_session_factory()
@@ -472,21 +373,21 @@ def test_security_production_mode_hardening_and_headers(db_session_factory, monk
                 },
             )
             assert stranger_reg.status_code == 201
-            assert stranger_reg.json()["user"]["isVerified"] is False
-            assert stranger_reg.json()["user"]["memberId"] is None
-            lookup_unverified = prod_client.post(
+            assert stranger_reg.json()["user"]["isVerified"] is True
+            assert stranger_reg.json()["user"]["memberId"] is not None
+            lookup_registered = prod_client.post(
                 f"/api/v1/workspaces/{ws['id']}/members/lookup",
                 json={"email": "invited_prod@example.com"},
                 headers=headers,
             )
-            assert lookup_unverified.status_code == 200
-            assert lookup_unverified.json()["found"] is False
+            assert lookup_registered.status_code == 200
+            assert lookup_registered.json()["found"] is True
             assert (
                 prod_client.post(
                     "/api/v1/auth/login",
                     json={"email": "invited_prod@example.com", "password": "StrongPass123!"},
                 ).status_code
-                == 403
+                == 200
             )
 
             # Cross-origin Vercel + Render deployment mode emits SameSite=none + Secure + HttpOnly
@@ -1322,6 +1223,7 @@ def test_p1_scoped_member_protection_and_workspace_scoped_task_reassignment(
 def test_p2_workspace_email_lookup_addition_and_no_fake_users(
     client, db_session_factory
 ):
+    from app.core.security import hash_password
     from app.models import Member, User
 
     alice_h, alice_payload = _register(client, "Alice P2", "alice_p2@example.com")
@@ -1329,16 +1231,20 @@ def test_p2_workspace_email_lookup_addition_and_no_fake_users(
     alice_id = alice_payload["user"]["memberId"]
     victim_id = victim_payload["user"]["memberId"]
 
-    # Unverified registration cannot be added to a workspace yet
-    unverified_reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "fullName": "Unverified P2",
-            "email": "unverified_p2@example.com",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert unverified_reg.status_code == 201
+    # Account without linked member profile cannot be added to a workspace yet
+    with db_session_factory() as db:
+        db.add(
+            User(
+                id="usr-unlinked-p2",
+                email="unlinked_p2@example.com",
+                full_name="Unlinked P2",
+                password_hash=hash_password("StrongPassword123!"),
+                is_active=True,
+                is_verified=True,
+                member_id=None,
+            )
+        )
+        db.commit()
 
     # External memberIds cannot be silently injected during workspace creation or update
     create_inject = client.post(
@@ -1380,8 +1286,7 @@ def test_p2_workspace_email_lookup_addition_and_no_fake_users(
         in {404, 405}
     )
 
-    # Unknown email: lookup reports not found, add returns 404, no fake User/Member created, no email sent
-    outbox_before = len(client.app.state.email_provider.outbox)
+    # Unknown email: lookup reports not found, add returns 404, no fake User/Member created
     unknown_lookup = client.post(
         f"/api/v1/workspaces/{ws1['id']}/members/lookup",
         json={"email": "does_not_exist@example.com"},
@@ -1397,30 +1302,29 @@ def test_p2_workspace_email_lookup_addition_and_no_fake_users(
         headers=alice_h,
     )
     assert unknown_add.status_code == 404
-    assert len(client.app.state.email_provider.outbox) == outbox_before
 
     with db_session_factory() as db:
         assert db.scalar(select(User).where(User.email == "does_not_exist@example.com")) is None
         assert db.scalar(select(Member).where(Member.email == "does_not_exist@example.com")) is None
 
-    # Unverified account cannot be added
-    unver_lookup = client.post(
+    # Account without member profile cannot be added
+    unlinked_lookup = client.post(
         f"/api/v1/workspaces/{ws1['id']}/members/lookup",
-        json={"email": "unverified_p2@example.com"},
+        json={"email": "unlinked_p2@example.com"},
         headers=alice_h,
     )
-    assert unver_lookup.status_code == 200
-    assert unver_lookup.json()["found"] is False
+    assert unlinked_lookup.status_code == 200
+    assert unlinked_lookup.json()["found"] is False
     assert (
         client.post(
             f"/api/v1/workspaces/{ws1['id']}/members",
-            json={"email": "unverified_p2@example.com"},
+            json={"email": "unlinked_p2@example.com"},
             headers=alice_h,
         ).status_code
         == 400
     )
 
-    # Verified existing account lookup returns actual username & email (never password fields)
+    # Registered existing account lookup returns actual username & email (never password fields)
     found_lookup = client.post(
         f"/api/v1/workspaces/{ws1['id']}/members/lookup",
         json={"email": "Victim_P2@Example.COM"},
@@ -1443,7 +1347,6 @@ def test_p2_workspace_email_lookup_addition_and_no_fake_users(
     assert added.status_code == 201
     assert added.json()["memberId"] == victim_id
     assert added.json()["role"] == "Member"
-    assert len(client.app.state.email_provider.outbox) == outbox_before
 
     # Duplicate lookup & add prevented
     dup_lookup = client.post(

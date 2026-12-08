@@ -1,27 +1,14 @@
 # OrbitFlow2 Production Security & Database Hardening Guide
 
-## Email Verification & Password Recovery Architecture
+## Authentication, Google OAuth 2.0 & Session Security
 
-### Email Verification Flow
-1. `POST /api/v1/auth/register` creates a user with `is_verified=False`, `verified_at=None`, and `member_id=None` (never granting workspace or invited `Member` access before email verification).
-2. A cryptographically random opaque token (`secrets.token_urlsafe(48)`) is generated, and only its SHA-256 hash (`email_verification_tokens.token_hash`) is persisted with an expiry (`EMAIL_VERIFICATION_EXPIRE_HOURS`, default `24` hours).
-3. Unverified users are rejected (`403 Forbidden`) by `/auth/login`, `/auth/refresh`, and all authenticated endpoints (`get_current_user`).
-4. `POST /api/v1/auth/verify-email` validates the single-use, unexpired token (`used_at IS NULL` and `expires_at > now`), marks the user verified, invalidates prior unused verification tokens, and links or creates the user's `Member` profile.
-5. `POST /api/v1/auth/resend-verification` always returns a generic `200` message regardless of whether an account exists or is already verified, preventing account enumeration, while rate-limiting requests.
-
-### Forgot Password & Reset Password Flow
-1. `POST /api/v1/auth/forgot-password` always returns a generic `200` confirmation message (`"If an account exists for that email, a password reset link has been sent."`) whether or not the email exists.
-2. When an active user exists, prior unused reset tokens are invalidated and a single-use token hash (`password_reset_tokens.token_hash`) is stored with a short expiry (`PASSWORD_RESET_EXPIRE_MINUTES`, default `20` minutes).
-3. `POST /api/v1/auth/reset-password` validates the token, hashes the new password with Argon2id, marks the token used, revokes **all** active `refresh_tokens` for that user, and clears any refresh cookie.
-4. Verification and password-reset endpoints are rate-limited (`SlidingWindowRateLimiter`), and raw tokens are never logged or returned in API responses.
-
-### Email Provider Configuration & Development Testing
-- **Development (`APP_ENV=development`):**
-  - Default `EMAIL_PROVIDER=local` writes rendered email payloads (`to`, `subject`, `textBody`, `htmlBody`) into gitignored `backend/.dev_emails/` JSON files without logging tokens to stdout or API responses.
-  - To test real HTTPS API delivery with Resend in development, set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY=<your-resend-api-key>`, and `EMAIL_FROM` (e.g. `onboarding@resend.dev` for Resend sandbox testing or your verified domain sender).
-- **Production (`APP_ENV=production`):**
-  - Startup configuration (`Settings.validate_production_security`) **requires** `EMAIL_PROVIDER=resend` alongside non-empty `RESEND_API_KEY` and `EMAIL_FROM` (using the official Resend Python SDK over HTTPS, avoiding blocked outbound SMTP ports on Render Free). Misconfigured production instances fail fast at startup.
-  - Set `FRONTEND_BASE_URL` to your HTTPS frontend origin (e.g. `https://app.example.com`) so verification and reset emails link to `/verify-email?token=...` and `/reset-password?token=...`.
+### Google OAuth 2.0 Sign-In Flow
+1. Frontend renders **Continue with Google** via Google Identity Services (`VITE_GOOGLE_CLIENT_ID`) and posts only the Google ID token (`credential`) to `POST /api/v1/auth/google`.
+2. Backend verifies the ID token signature, issuer (`accounts.google.com` or `https://accounts.google.com`), audience (`GOOGLE_CLIENT_ID`), expiration, and `email_verified=true` via `google-auth`.
+3. Users are matched by Google's stable `sub` identifier (`users.google_sub`), or linked securely to an existing email/password account sharing the same verified email, or provisioned automatically on first login with a linked `Member` profile.
+4. `POST /api/v1/auth/register` and `POST /api/v1/auth/login` support email + Argon2id password accounts without mandatory email verification.
+5. `POST /api/v1/auth/forgot-password` and `POST /api/v1/auth/reset-password` return `503 Service Unavailable` because outbound transactional email delivery has been disabled.
+6. Authentication endpoints are rate-limited (`SlidingWindowRateLimiter`).
 
 ---
 
@@ -31,20 +18,15 @@
 - `APP_ENV=production`
 - `SECRET_KEY` — cryptographically random secret, minimum 32 bytes (e.g. `python -c "import secrets; print(secrets.token_urlsafe(48))"`)
 - `CORS_ORIGINS` — explicit comma-separated HTTPS frontend origins (no `*` wildcard)
-- `FRONTEND_BASE_URL` — canonical HTTPS frontend base URL (e.g. `https://app.example.com`)
 - `DATABASE_URL` — PostgreSQL connection string using a dedicated least-privilege database user
 - `DB_SSL_MODE=require` (or `verify-full` with CA verification in managed PostgreSQL)
-- `EMAIL_PROVIDER=resend`
-- `RESEND_API_KEY` — Resend API key (stored securely in Render/host environment variables, never committed)
-- `EMAIL_FROM` — verified sender address in Resend (e.g. `no-reply@example.com`)
-- `EMAIL_FROM_NAME` — display name (e.g. `Orbit Flow`)
-- `EMAIL_VERIFICATION_EXPIRE_HOURS=24`
-- `PASSWORD_RESET_EXPIRE_MINUTES=20`
+- `GOOGLE_CLIENT_ID` — Google OAuth 2.0 Web Client ID (must match frontend `VITE_GOOGLE_CLIENT_ID`)
+- `GOOGLE_CLIENT_SECRET` — Google OAuth 2.0 Client Secret (backend-only; stored in Render/host environment variables, never exposed to frontend)
 - `REFRESH_COOKIE_SECURE=true` (automatic when `APP_ENV=production`; must not be `false`)
 - `REFRESH_COOKIE_SAMESITE=lax` for same-site subdomains (e.g. `app.yourdomain.com` + `api.yourdomain.com`) OR `REFRESH_COOKIE_SAMESITE=none` when frontend and backend are hosted on separate Public Suffix domains (e.g. `*.vercel.app` + `*.onrender.com`)
 - `AUTO_SEED_DEMO=false` (enforced off in production; setting `true` fails startup validation)
 - `TRUST_PROXY_HEADERS=true` only when deployed directly behind a trusted reverse proxy that sets/appends `X-Forwarded-For` (e.g., Render). Note that `SlidingWindowRateLimiter` uses per-process in-memory state: counters are reset on restarts/spin-downs and are not shared across multiple workers or horizontal instances (use Redis or edge/WAF rate limiting if scaling beyond a single worker).
-- `AUTH_RATE_LIMIT_MAX_REQUESTS=10` and `AUTH_RATE_LIMIT_WINDOW_SECONDS=60` (applied to `/register`, `/verify-email`, `/resend-verification`, `/forgot-password`, `/reset-password`, `/login`, `/refresh`, and `/logout`)
+- `AUTH_RATE_LIMIT_MAX_REQUESTS=10` and `AUTH_RATE_LIMIT_WINDOW_SECONDS=60` (applied to `/register`, `/login`, `/google`, `/refresh`, `/logout`, `/forgot-password`, and `/reset-password`)
 - `LOG_LEVEL=INFO`
 
 ### Cross-Origin Deployment & Refresh Cookie Compatibility (Vercel + Render)
@@ -57,6 +39,7 @@
 
 ### Frontend (`frontend/.env.production` or build-time env)
 - `VITE_API_BASE_URL=https://api.example.com/api/v1`
+- `VITE_GOOGLE_CLIENT_ID=<your-google-oauth-web-client-id>`
 
 ## Database Least-Privilege Role Example
 Do not run the web application as PostgreSQL superuser (`postgres`):

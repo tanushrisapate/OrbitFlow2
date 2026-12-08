@@ -8,12 +8,7 @@ import {
   useNavigate,
 } from 'react-router-dom'
 import AuthScreen from './components/AuthScreen'
-import {
-  ForgotPasswordView,
-  ResendVerificationView,
-  ResetPasswordView,
-  VerifyEmailView,
-} from './components/AuthRecoveryScreens'
+import { PasswordResetUnavailableView } from './components/AuthRecoveryScreens'
 import LandingPage from './components/LandingPage'
 import Sidebar from './components/Sidebar'
 import ToastContainer from './components/ToastContainer'
@@ -197,10 +192,8 @@ function OrbitFlowRoutes() {
         <Route path="/" element={<LandingRoute />} />
         <Route path="/login" element={<GuestAuthRoute mode="login" />} />
         <Route path="/register" element={<GuestAuthRoute mode="register" />} />
-        <Route path="/verify-email" element={<VerifyEmailView />} />
-        <Route path="/resend-verification" element={<ResendVerificationView />} />
-        <Route path="/forgot-password" element={<ForgotPasswordView />} />
-        <Route path="/reset-password" element={<ResetPasswordView />} />
+        <Route path="/forgot-password" element={<PasswordResetUnavailableView />} />
+        <Route path="/reset-password" element={<PasswordResetUnavailableView />} />
 
         <Route element={<ProtectedRoute />}>
           <Route path="/dashboard" element={<DashboardView />} />

@@ -4,19 +4,12 @@ from app.models import Task
 
 
 def _register_and_auth(client, full_name: str, email: str, password: str = "StrongPass123!"):
-    from tests.conftest import extract_latest_email_token
-
     reg = client.post(
         "/api/v1/auth/register",
         json={"fullName": full_name, "email": email, "password": password},
     )
     assert reg.status_code == 201, reg.text
-    token = extract_latest_email_token(client, email)
-    ver = client.post("/api/v1/auth/verify-email", json={"token": token})
-    assert ver.status_code == 200
-    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert login.status_code == 200
-    data = login.json()
+    data = reg.json()
     return {"Authorization": f"Bearer {data['accessToken']}"}, data["user"]["memberId"]
 
 

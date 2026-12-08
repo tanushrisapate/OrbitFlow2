@@ -9,10 +9,8 @@ from app.models import User
 from app.repositories import (
     ActivityRepository,
     CommentRepository,
-    EmailVerificationTokenRepository,
     MemberRepository,
     NotificationRepository,
-    PasswordResetTokenRepository,
     ProjectRepository,
     RefreshTokenRepository,
     SettingsRepository,
@@ -26,14 +24,12 @@ from app.services import (
     AuthService,
     AuthorizationService,
     DashboardService,
-    EmailService,
     MemberService,
     NotificationService,
     ProjectService,
     SettingsService,
     TaskService,
     WorkspaceService,
-    build_email_provider,
 )
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -80,18 +76,6 @@ def get_refresh_token_repository(db: Session = Depends(get_db)) -> RefreshTokenR
     return RefreshTokenRepository(db)
 
 
-def get_email_verification_token_repository(
-    db: Session = Depends(get_db),
-) -> EmailVerificationTokenRepository:
-    return EmailVerificationTokenRepository(db)
-
-
-def get_password_reset_token_repository(
-    db: Session = Depends(get_db),
-) -> PasswordResetTokenRepository:
-    return PasswordResetTokenRepository(db)
-
-
 # --- Service providers ---
 def get_authorization_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
@@ -114,14 +98,6 @@ def get_activity_service(
     return ActivityService(activity_repo, member_repo, notification_repo, authz)
 
 
-def get_email_service(request: Request) -> EmailService:
-    provider = getattr(request.app.state, "email_provider", None)
-    if provider is None:
-        provider = build_email_provider(get_settings())
-        request.app.state.email_provider = provider
-    return EmailService(provider)
-
-
 def get_workspace_service(
     workspace_repo: WorkspaceRepository = Depends(get_workspace_repository),
     project_repo: ProjectRepository = Depends(get_project_repository),
@@ -129,7 +105,6 @@ def get_workspace_service(
     authz: AuthorizationService = Depends(get_authorization_service),
     member_repo: MemberRepository = Depends(get_member_repository),
     task_repo: TaskRepository = Depends(get_task_repository),
-    email_service: EmailService = Depends(get_email_service),
 ) -> WorkspaceService:
     return WorkspaceService(
         workspace_repo,
@@ -138,7 +113,6 @@ def get_workspace_service(
         authz,
         member_repo,
         task_repo,
-        email_service,
     )
 
 
@@ -218,26 +192,19 @@ def get_settings_service(
 
 
 def get_auth_service(
+    request: Request,
     user_repo: UserRepository = Depends(get_user_repository),
     refresh_token_repo: RefreshTokenRepository = Depends(get_refresh_token_repository),
     member_repo: MemberRepository = Depends(get_member_repository),
     activity_service: ActivityService = Depends(get_activity_service),
-    verification_token_repo: EmailVerificationTokenRepository = Depends(
-        get_email_verification_token_repository
-    ),
-    password_reset_token_repo: PasswordResetTokenRepository = Depends(
-        get_password_reset_token_repository
-    ),
-    email_service: EmailService = Depends(get_email_service),
 ) -> AuthService:
+    google_verifier = getattr(request.app.state, "google_token_verifier", None)
     return AuthService(
         user_repo,
         refresh_token_repo,
         member_repo,
         activity_service,
-        verification_token_repo,
-        password_reset_token_repo,
-        email_service,
+        google_token_verifier=google_verifier,
     )
 
 

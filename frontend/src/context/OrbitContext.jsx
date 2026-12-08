@@ -390,54 +390,26 @@ export function OrbitProvider({ children }) {
     [hydrateAuthenticatedSession, pushToast],
   )
 
-  const registerUser = useCallback(
-    async ({ fullName, email, password }) => {
-      const data = await orbitApi.register({ fullName, email, password })
-      if (data?.verificationRequired === false && data?.accessToken && data?.user) {
-        await hydrateAuthenticatedSession(data.user)
-        pushToast(`Welcome to Orbit Flow, ${data.user.fullName}`)
-        return data
-      }
-      pushToast(data.detail || 'Verification email sent', 'info')
-      return data
+  const loginWithGoogle = useCallback(
+    async (idToken) => {
+      const authData = await orbitApi.googleLogin(idToken)
+      await hydrateAuthenticatedSession(authData.user)
+      pushToast(`Welcome, ${authData.user.fullName}`)
+      return authData.user
     },
     [hydrateAuthenticatedSession, pushToast],
   )
 
-  const verifyEmailToken = useCallback(
-    async (token) => {
-      const res = await orbitApi.verifyEmail(token)
-      pushToast(res?.detail || 'Email verified successfully')
-      return res
+  const registerUser = useCallback(
+    async ({ fullName, email, password }) => {
+      const data = await orbitApi.register({ fullName, email, password })
+      if (data?.user) {
+        await hydrateAuthenticatedSession(data.user)
+        pushToast(`Welcome to Orbit Flow, ${data.user.fullName}`)
+      }
+      return data
     },
-    [pushToast],
-  )
-
-  const resendVerificationEmail = useCallback(
-    async (email) => {
-      const res = await orbitApi.resendVerification(email)
-      pushToast(res?.detail || 'Verification email processed', 'info')
-      return res
-    },
-    [pushToast],
-  )
-
-  const requestPasswordReset = useCallback(
-    async (email) => {
-      const res = await orbitApi.forgotPassword(email)
-      pushToast(res?.detail || 'Password reset request sent', 'info')
-      return res
-    },
-    [pushToast],
-  )
-
-  const confirmPasswordReset = useCallback(
-    async ({ token, newPassword }) => {
-      const res = await orbitApi.resetPassword({ token, newPassword })
-      pushToast(res?.detail || 'Password reset successfully')
-      return res
-    },
-    [pushToast],
+    [hydrateAuthenticatedSession, pushToast],
   )
 
   const logoutUser = useCallback(async () => {
@@ -1890,10 +1862,6 @@ export function OrbitProvider({ children }) {
     authViewEmail,
     setAuthViewEmail,
     navigateAuthView,
-    verifyEmailToken,
-    resendVerificationEmail,
-    requestPasswordReset,
-    confirmPasswordReset,
     isBootstrapping,
     apiError,
     clearApiError,
@@ -1902,6 +1870,7 @@ export function OrbitProvider({ children }) {
     sessionExpiredMessage,
     clearSessionExpiredMessage,
     loginUser,
+    loginWithGoogle,
     registerUser,
     logoutUser,
     stats,

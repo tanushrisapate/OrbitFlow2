@@ -21,7 +21,6 @@ from app.services.authorization_service import (
     require_actor_authz,
     select_project_replacement_assignee,
 )
-from app.services.email_service import EmailService
 
 WorkspaceSortBy = Literal["recent", "name"]
 SortOrder = Literal["asc", "desc"]
@@ -38,7 +37,6 @@ class WorkspaceService:
         authz: AuthorizationService | None = None,
         member_repo: MemberRepository | None = None,
         task_repo: TaskRepository | None = None,
-        email_service: EmailService | None = None,
     ) -> None:
         self.workspace_repo = workspace_repo
         self.project_repo = project_repo
@@ -46,7 +44,6 @@ class WorkspaceService:
         self.authz = authz
         self.member_repo = member_repo
         self.task_repo = task_repo
-        self.email_service = email_service
 
     def list_workspaces(
         self,
@@ -294,11 +291,11 @@ class WorkspaceService:
                 None,
                 "No OrbitFlow account was found for that email. Ask the user to register for OrbitFlow first.",
             )
-        if not user.is_verified or not user.member_id:
+        if not user.member_id:
             return (
                 user,
                 None,
-                "This OrbitFlow account must complete email verification before joining a workspace.",
+                "This OrbitFlow account is not linked to a member profile yet.",
             )
 
         member = self.member_repo.get_by_id(user.member_id)

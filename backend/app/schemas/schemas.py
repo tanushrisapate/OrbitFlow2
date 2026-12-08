@@ -17,6 +17,11 @@ ProjectMemberAssignRole = Literal["Admin", "Member"]
 DefaultView = Literal["kanban", "list"]
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_UPPER_RE = re.compile(r"[A-Z]")
+PASSWORD_LOWER_RE = re.compile(r"[a-z]")
+PASSWORD_DIGIT_RE = re.compile(r"[0-9]")
+PASSWORD_SPECIAL_RE = re.compile(r"[^A-Za-z0-9\s]")
 
 
 class CamelModel(BaseModel):
@@ -32,6 +37,25 @@ def _strip_required(value: str, field_label: str) -> str:
     if not cleaned:
         raise ValueError(f"{field_label} cannot be blank.")
     return cleaned
+
+
+def _validate_strong_password(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Password cannot be blank.")
+    missing: list[str] = []
+    if len(value) < PASSWORD_MIN_LENGTH:
+        missing.append(f"at least {PASSWORD_MIN_LENGTH} characters")
+    if not PASSWORD_UPPER_RE.search(value):
+        missing.append("one uppercase letter (A-Z)")
+    if not PASSWORD_LOWER_RE.search(value):
+        missing.append("one lowercase letter (a-z)")
+    if not PASSWORD_DIGIT_RE.search(value):
+        missing.append("one number (0-9)")
+    if not PASSWORD_SPECIAL_RE.search(value):
+        missing.append("one special character (e.g. @, #, $, !, %)")
+    if missing:
+        raise ValueError(f"Password must include {', '.join(missing)}.")
+    return value
 
 
 def _validate_due_date(value: str | None) -> str | None:
@@ -558,7 +582,7 @@ class SettingsUpdate(CamelModel):
 class RegisterRequest(CamelModel):
     full_name: str = Field(..., min_length=1, max_length=120)
     email: EmailStr
-    password: str = Field(..., min_length=8, max_length=128)
+    password: str = Field(..., min_length=1, max_length=128)
 
     @field_validator("full_name")
     @classmethod
@@ -568,9 +592,7 @@ class RegisterRequest(CamelModel):
     @field_validator("password")
     @classmethod
     def validate_password(cls, v: str) -> str:
-        if not v.strip():
-            raise ValueError("Password cannot be blank.")
-        return v
+        return _validate_strong_password(v)
 
 
 class LoginRequest(CamelModel):
@@ -578,12 +600,21 @@ class LoginRequest(CamelModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class GoogleLoginRequest(CamelModel):
+    id_token: str = Field(..., min_length=1, max_length=8192)
+
+    @field_validator("id_token")
+    @classmethod
+    def validate_id_token(cls, v: str) -> str:
+        return _strip_required(v, "Google ID token")
+
+
 class UserResponse(CamelModel):
     id: str
     email: str
     full_name: str
     is_active: bool
-    is_verified: bool = False
+    is_verified: bool = True
     verified_at: datetime | None = None
     member_id: str | None
     created_at: datetime
@@ -593,7 +624,7 @@ class UserResponse(CamelModel):
 class RegisterResponse(CamelModel):
     detail: str
     email: str
-    verification_required: bool = True
+    verification_required: bool = False
     user: UserResponse
 
 
@@ -602,19 +633,6 @@ class RegisterSessionResponse(RegisterResponse):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
-
-
-class VerifyEmailRequest(CamelModel):
-    token: str = Field(..., min_length=1, max_length=512)
-
-    @field_validator("token")
-    @classmethod
-    def validate_token(cls, v: str) -> str:
-        return _strip_required(v, "Verification token")
-
-
-class ResendVerificationRequest(CamelModel):
-    email: EmailStr
 
 
 class ForgotPasswordRequest(CamelModel):

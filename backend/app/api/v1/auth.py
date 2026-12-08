@@ -12,15 +12,13 @@ from app.models import User
 from app.schemas import (
     AuthResponse,
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     LoginRequest,
     MessageResponse,
     RegisterRequest,
-    RegisterResponse,
     RegisterSessionResponse,
-    ResendVerificationRequest,
     ResetPasswordRequest,
     UserResponse,
-    VerifyEmailRequest,
 )
 from app.services import AuthService
 
@@ -61,7 +59,7 @@ def _extract_refresh_token(request: Request) -> str:
 
 @router.post(
     "/register",
-    response_model=RegisterResponse | RegisterSessionResponse,
+    response_model=RegisterSessionResponse,
     status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(rate_limit_auth("register"))],
 )
@@ -69,35 +67,10 @@ def register(
     payload: RegisterRequest,
     response: Response,
     service: AuthService = Depends(get_auth_service),
-) -> RegisterResponse | RegisterSessionResponse:
+) -> RegisterSessionResponse:
     result, raw_refresh = service.register(payload)
-    if raw_refresh is not None:
-        _set_refresh_cookie(response, raw_refresh)
+    _set_refresh_cookie(response, raw_refresh)
     return result
-
-
-@router.post(
-    "/verify-email",
-    response_model=MessageResponse,
-    dependencies=[Depends(rate_limit_auth("verify_email"))],
-)
-def verify_email(
-    payload: VerifyEmailRequest,
-    service: AuthService = Depends(get_auth_service),
-) -> MessageResponse:
-    return service.verify_email(payload)
-
-
-@router.post(
-    "/resend-verification",
-    response_model=MessageResponse,
-    dependencies=[Depends(rate_limit_auth("resend_verification"))],
-)
-def resend_verification(
-    payload: ResendVerificationRequest,
-    service: AuthService = Depends(get_auth_service),
-) -> MessageResponse:
-    return service.resend_verification(payload)
 
 
 @router.post(
@@ -119,12 +92,9 @@ def forgot_password(
 )
 def reset_password(
     payload: ResetPasswordRequest,
-    response: Response,
     service: AuthService = Depends(get_auth_service),
 ) -> MessageResponse:
-    result = service.reset_password(payload)
-    _clear_refresh_cookie(response)
-    return result
+    return service.reset_password(payload)
 
 
 @router.post(
@@ -138,6 +108,21 @@ def login(
     service: AuthService = Depends(get_auth_service),
 ) -> AuthResponse:
     result, raw_refresh = service.login(payload)
+    _set_refresh_cookie(response, raw_refresh)
+    return result
+
+
+@router.post(
+    "/google",
+    response_model=AuthResponse,
+    dependencies=[Depends(rate_limit_auth("google"))],
+)
+def google_login(
+    payload: GoogleLoginRequest,
+    response: Response,
+    service: AuthService = Depends(get_auth_service),
+) -> AuthResponse:
+    result, raw_refresh = service.google_login(payload)
     _set_refresh_cookie(response, raw_refresh)
     return result
 

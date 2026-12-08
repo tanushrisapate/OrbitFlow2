@@ -2,7 +2,6 @@ from sqlalchemy import inspect
 
 from app.core.config import get_settings
 from app.core.database import Base, build_engine
-from tests.conftest import extract_latest_email_token
 
 
 def _signup_and_login(client, full_name: str, email: str, password: str = "StrongPass123!") -> dict:
@@ -11,11 +10,7 @@ def _signup_and_login(client, full_name: str, email: str, password: str = "Stron
         json={"fullName": full_name, "email": email, "password": password},
     )
     assert reg.status_code == 201
-    token = extract_latest_email_token(client, email)
-    assert client.post("/api/v1/auth/verify-email", json={"token": token}).status_code == 200
-    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert login.status_code == 200
-    return login.json()
+    return reg.json()
 
 
 def test_tasks_activities_notifications_pagination_headers_and_slicing(

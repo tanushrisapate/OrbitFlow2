@@ -1,6 +1,5 @@
 from collections.abc import Generator
 import os
-import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +8,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.database import Base, build_engine, get_db
 from app.main import create_app
 from app.seed import reset_demo_data, seed_demo_data
-from app.services import InMemoryEmailProvider
 
 
 @pytest.fixture(scope="session")
@@ -51,21 +49,9 @@ def db_session_factory(
         test_engine.dispose()
 
 
-def extract_latest_email_token(test_client: TestClient, recipient_email: str) -> str:
-    """Extract the opaque token from the newest email sent to recipient_email."""
-    provider: InMemoryEmailProvider = test_client.app.state.email_provider
-    matches = [m for m in provider.outbox if m.to.lower() == recipient_email.lower()]
-    assert matches, f"No email captured for {recipient_email}"
-    latest = matches[-1]
-    match = re.search(r"token=([A-Za-z0-9_\-]+)", latest.text_body)
-    assert match is not None, f"No token found in email body: {latest.text_body}"
-    return match.group(1)
-
-
 @pytest.fixture()
 def client(db_session_factory) -> Generator[TestClient, None, None]:
     app = create_app(init_db_on_startup=False)
-    app.state.email_provider = InMemoryEmailProvider()
 
     def override_get_db() -> Generator[Session, None, None]:
         db = db_session_factory()
@@ -84,7 +70,7 @@ def client(db_session_factory) -> Generator[TestClient, None, None]:
 
 @pytest.fixture()
 def auth_headers_factory(client: TestClient):
-    """Return a helper that registers/verifies/logs in a user and returns Bearer headers."""
+    """Return a helper that registers or logs in a user and returns Bearer headers."""
 
     def _auth_headers(
         email: str,
@@ -96,12 +82,10 @@ def auth_headers_factory(client: TestClient):
             json={"fullName": full_name, "email": email, "password": password},
         )
         if reg.status_code == 201:
-            token = extract_latest_email_token(client, email)
-            verify = client.post("/api/v1/auth/verify-email", json={"token": token})
-            assert verify.status_code == 200, verify.text
-        else:
-            assert reg.status_code == 409, reg.text
+            access_token = reg.json()["accessToken"]
+            return {"Authorization": f"Bearer {access_token}"}
 
+        assert reg.status_code == 409, reg.text
         res = client.post(
             "/api/v1/auth/login",
             json={"email": email, "password": password},

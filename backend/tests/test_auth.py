@@ -1,11 +1,10 @@
 from datetime import datetime, timedelta, timezone
-import re
 
 import pytest
 
 from app.core.config import Settings, get_settings
-from app.core.security import create_access_token, hash_token
-from app.models import EmailVerificationToken, RefreshToken, User
+from app.core.security import create_access_token, hash_password, hash_token
+from app.models import RefreshToken, User
 
 
 CSRF_HEADERS = {
@@ -14,30 +13,17 @@ CSRF_HEADERS = {
 }
 
 
-def _extract_token(client, email: str) -> str:
-    matches = [m for m in client.app.state.email_provider.outbox if m.to.lower() == email.lower()]
-    assert matches, f"Expected email for {email}"
-    match = re.search(r"token=([A-Za-z0-9_\-]+)", matches[-1].text_body)
-    assert match is not None
-    return match.group(1)
-
-
 def _register_verify_login(client, full_name: str, email: str, password: str) -> dict:
     reg = client.post(
         "/api/v1/auth/register",
         json={"fullName": full_name, "email": email, "password": password},
     )
     assert reg.status_code == 201, reg.text
-    token = _extract_token(client, email)
-    ver = client.post("/api/v1/auth/verify-email", json={"token": token})
-    assert ver.status_code == 200, ver.text
-    login = client.post("/api/v1/auth/login", json={"email": email, "password": password})
-    assert login.status_code == 200, login.text
-    return login.json()
+    return reg.json()
 
 
 def test_register_creates_user_member_and_rejects_duplicates(client, db_session_factory):
-    # Register new user -> starts unverified with no active session or member access
+    # Register new user -> immediately active & verified with linked member and JWT session
     res = client.post(
         "/api/v1/auth/register",
         json={
@@ -48,38 +34,28 @@ def test_register_creates_user_member_and_rejects_duplicates(client, db_session_
     )
     assert res.status_code == 201
     data = res.json()
-    assert data["verificationRequired"] is True
+    assert data["verificationRequired"] is False
     assert data["email"] == "alice@orbitflow.com"
-    assert "accessToken" not in data
+    assert data["accessToken"]
+    assert data["tokenType"] == "bearer"
     assert "refreshToken" not in data
+    assert "refresh_token" not in data
+    assert "orbitflow_refresh_token=" in res.headers.get("set-cookie", "")
     assert data["user"]["email"] == "alice@orbitflow.com"
     assert data["user"]["fullName"] == "Alice Verma"
     assert data["user"]["isActive"] is True
-    assert data["user"]["isVerified"] is False
-    assert data["user"]["memberId"] is None
+    assert data["user"]["isVerified"] is True
+    assert data["user"]["memberId"] is not None
 
-    # Password stored as Argon2id hash and verification token stored only as SHA-256 hash
-    raw_token = _extract_token(client, "alice@orbitflow.com")
+    # Password stored as Argon2id hash
     with db_session_factory() as db:
         stored_user = db.get(User, data["user"]["id"])
         assert stored_user is not None
+        assert stored_user.password_hash is not None
         assert stored_user.password_hash.startswith("$argon2id$")
         assert "StrongPassword123!" not in stored_user.password_hash
-        token_row = db.query(EmailVerificationToken).filter(
-            EmailVerificationToken.user_id == stored_user.id
-        ).one()
-        assert token_row.token_hash == hash_token(raw_token)
-        assert token_row.token_hash != raw_token
 
-    # Unverified account cannot sign in
-    unverified_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "alice@orbitflow.com", "password": "StrongPassword123!"},
-    )
-    assert unverified_login.status_code == 403
-
-    # Verify email and sign in
-    assert client.post("/api/v1/auth/verify-email", json={"token": raw_token}).status_code == 200
+    # Registered user can immediately sign in via password
     login = client.post(
         "/api/v1/auth/login",
         json={"email": "alice@orbitflow.com", "password": "StrongPassword123!"},
@@ -91,7 +67,7 @@ def test_register_creates_user_member_and_rejects_duplicates(client, db_session_
     assert "refresh_token" not in login_json
     assert "orbitflow_refresh_token=" in login.headers.get("set-cookie", "")
     assert login_json["user"]["isVerified"] is True
-    assert login_json["user"]["memberId"] is not None
+    assert login_json["user"]["memberId"] == data["user"]["memberId"]
 
     # Duplicate email (case-insensitive) -> 409 Conflict
     dup = client.post(
@@ -105,7 +81,7 @@ def test_register_creates_user_member_and_rejects_duplicates(client, db_session_
     assert dup.status_code == 409
     assert dup.json() == {"detail": "An account with this email already exists."}
 
-    # Registering with seeded member email links to Member m-ts ONLY AFTER email verification
+    # Registering with seeded member email links immediately to Member m-ts
     owner_reg = client.post(
         "/api/v1/auth/register",
         json={
@@ -115,15 +91,7 @@ def test_register_creates_user_member_and_rejects_duplicates(client, db_session_
         },
     )
     assert owner_reg.status_code == 201
-    assert owner_reg.json()["user"]["memberId"] is None
-    owner_token = _extract_token(client, "tanushri@orbitflow.com")
-    assert client.post("/api/v1/auth/verify-email", json={"token": owner_token}).status_code == 200
-    owner_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "tanushri@orbitflow.com", "password": "OwnerPassword123!"},
-    )
-    assert owner_login.status_code == 200
-    assert owner_login.json()["user"]["memberId"] == "m-ts"
+    assert owner_reg.json()["user"]["memberId"] == "m-ts"
 
     # Short/blank password fails validation -> 422
     weak = client.post(
@@ -409,8 +377,6 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
         },
     )
     assert reg.status_code == 201
-    token = _extract_token(client, "cookie@orbitflow.com")
-    assert client.post("/api/v1/auth/verify-email", json={"token": token}).status_code == 200
 
     login_res = client.post(
         "/api/v1/auth/login",
@@ -444,22 +410,14 @@ def test_httponly_cookie_lifecycle_short_ttl_prod_config_and_rate_limit(client):
             app_env="production",
             secret_key="replace-with-a-long-random-secret",
             cors_origins="https://app.orbitflow.com",
-            frontend_base_url="https://app.orbitflow.com",
             auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.com",
         )
     with pytest.raises(ValueError, match="CORS_ORIGINS"):
         Settings(
             app_env="production",
             secret_key="a" * 40,
             cors_origins="*",
-            frontend_base_url="https://app.orbitflow.com",
             auto_seed_demo=False,
-            email_provider="resend",
-            resend_api_key="re_test_prod_key_123456",
-            email_from="no-reply@orbitflow.com",
         )
 
     # Login rate limiting returns 429 + Retry-After after max requests (reset counter from first login)
@@ -539,151 +497,128 @@ def test_csrf_protection_on_refresh_and_logout(client):
     assert "retry-after" in {k.lower() for k in limited_logout.headers.keys()}
 
 
-def test_require_email_verification_setting_defaults_and_optional_auto_login(
-    client, db_session_factory, monkeypatch
+def test_email_verification_removed_legacy_users_allowed_and_password_reset_disabled(
+    client, db_session_factory
 ):
-    # Default setting safely requires email verification.
-    assert Settings().require_email_verification is True
+    # Verification routes have been retired
+    assert (
+        client.post("/api/v1/auth/verify-email", json={"token": "any-token"}).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/auth/resend-verification", json={"email": "any@orbitflow.com"}
+        ).status_code
+        == 404
+    )
 
-    # 1. Default mode (REQUIRE_EMAIL_VERIFICATION=true): sends verification email and does not issue tokens.
-    unverified_email = "existing_unverified@orbitflow.com"
-    default_reg = client.post(
-        "/api/v1/auth/register",
+    # Password reset endpoints fail cleanly with 503 rather than silently breaking
+    forgot_res = client.post(
+        "/api/v1/auth/forgot-password", json={"email": "user@orbitflow.com"}
+    )
+    assert forgot_res.status_code == 503
+    reset_res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": "any-token", "newPassword": "StrongPassword123!"},
+    )
+    assert reset_res.status_code == 503
+
+    # Legacy unverified user with no linked member can sign in normally and gets linked cleanly
+    with db_session_factory() as db:
+        legacy_user = User(
+            id="usr-legacy-unver",
+            email="legacy_unverified@orbitflow.com",
+            full_name="Legacy User",
+            password_hash=hash_password("LegacyPass123!"),
+            is_active=True,
+            is_verified=False,
+            verified_at=None,
+            member_id=None,
+        )
+        db.add(legacy_user)
+        db.commit()
+
+    login_res = client.post(
+        "/api/v1/auth/login",
         json={
-            "fullName": "Pending User",
-            "email": unverified_email,
-            "password": "PendingPassword123!",
+            "email": "legacy_unverified@orbitflow.com",
+            "password": "LegacyPass123!",
         },
     )
-    assert default_reg.status_code == 201, default_reg.text
-    default_body = default_reg.json()
-    assert default_body["verificationRequired"] is True
-    assert default_body["user"]["isVerified"] is False
-    assert default_body["user"]["memberId"] is None
-    assert "accessToken" not in default_body
-    assert "refreshToken" not in default_body
-    assert "orbitflow_refresh_token" not in default_reg.cookies
-    assert any(
-        m.to.lower() == unverified_email
-        for m in client.app.state.email_provider.outbox
+    assert login_res.status_code == 200, login_res.text
+    login_data = login_res.json()
+    assert login_data["user"]["isVerified"] is True
+    assert login_data["user"]["memberId"] is not None
+
+    headers = {"Authorization": f"Bearer {login_data['accessToken']}"}
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 200
+    assert client.get("/api/v1/workspaces", headers=headers).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("weak_password", "expected_fragment"),
+    [
+        ("Ab1!xyz", "at least 8 characters"),
+        ("lowercase1!", "uppercase letter"),
+        ("UPPERCASE1!", "lowercase letter"),
+        ("NoDigitsHere!", "number"),
+        ("NoSpecial123", "special character"),
+        ("        ", "cannot be blank"),
+    ],
+)
+def test_register_rejects_weak_passwords(client, weak_password, expected_fragment):
+    res = client.post(
+        "/api/v1/auth/register",
+        json={
+            "fullName": "Weak Password User",
+            "email": "weak_case@orbitflow.com",
+            "password": weak_password,
+        },
     )
+    assert res.status_code == 422, res.text
+    assert expected_fragment in res.json()["detail"].lower()
 
-    # 2. Explicitly disabled mode (REQUIRE_EMAIL_VERIFICATION=false):
-    #    auto-verifies new users, skips sending verification emails, creates session + HttpOnly cookie.
-    client.app.state.email_provider.outbox.clear()
-    monkeypatch.setenv("REQUIRE_EMAIL_VERIFICATION", "false")
-    get_settings.cache_clear()
-    try:
-        assert get_settings().require_email_verification is False
 
-        instant_email = "instant_friend@orbitflow.com"
-        instant_reg = client.post(
-            "/api/v1/auth/register",
-            json={
-                "fullName": "Instant Friend",
-                "email": instant_email,
-                "password": "InstantPassword123!",
-            },
+def test_register_accepts_strong_password_and_login_allows_legacy_weak_password(
+    client, db_session_factory
+):
+    # Valid strong password succeeds on signup
+    strong_res = client.post(
+        "/api/v1/auth/register",
+        json={
+            "fullName": "Strong Password User",
+            "email": "strong_user@orbitflow.com",
+            "password": "StrongPass1!",
+        },
+    )
+    assert strong_res.status_code == 201, strong_res.text
+    assert strong_res.json()["accessToken"]
+
+    # Existing user with an older weak password can still log in cleanly
+    with db_session_factory() as db:
+        legacy_user = User(
+            id="usr-legacy-weak-pw",
+            email="legacy_weak_pw@orbitflow.com",
+            full_name="Legacy Weak PW User",
+            password_hash=hash_password("oldpw"),
+            is_active=True,
+            is_verified=True,
+            member_id=None,
         )
-        assert instant_reg.status_code == 201, instant_reg.text
-        data = instant_reg.json()
+        db.add(legacy_user)
+        db.commit()
 
-        assert data["verificationRequired"] is False
-        assert data["tokenType"] == "bearer"
-        assert isinstance(data["accessToken"], str) and len(data["accessToken"]) > 20
-        assert "refreshToken" not in data
-        assert data["user"]["email"] == instant_email
-        assert data["user"]["fullName"] == "Instant Friend"
-        assert data["user"]["isVerified"] is True
-        assert data["user"]["verifiedAt"] is not None
-        assert data["user"]["memberId"] is not None
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": "legacy_weak_pw@orbitflow.com",
+            "password": "oldpw",
+        },
+    )
+    assert login_res.status_code == 200, login_res.text
+    assert login_res.json()["accessToken"]
 
-        # No verification email was sent.
-        assert len(client.app.state.email_provider.outbox) == 0
 
-        # Refresh token is stored exclusively in an HttpOnly cookie.
-        set_cookie_header = instant_reg.headers.get("set-cookie", "").lower()
-        assert "orbitflow_refresh_token=" in set_cookie_header
-        assert "httponly" in set_cookie_header
-        assert client.cookies.get("orbitflow_refresh_token")
-
-        # Existing unverified user created prior to disabling remains unaffected and unverified.
-        with db_session_factory() as db:
-            pending_user = (
-                db.query(User).filter(User.email == unverified_email).one()
-            )
-            assert pending_user.is_verified is False
-        pending_login = client.post(
-            "/api/v1/auth/login",
-            json={
-                "email": unverified_email,
-                "password": "PendingPassword123!",
-            },
-        )
-        assert pending_login.status_code == 403
-
-        # Newly auto-verified user can immediately access protected APIs with the returned access token.
-        headers = {"Authorization": f"Bearer {data['accessToken']}"}
-        me_res = client.get("/api/v1/auth/me", headers=headers)
-        assert me_res.status_code == 200
-        assert me_res.json()["email"] == instant_email
-        assert client.get("/api/v1/workspaces", headers=headers).status_code == 200
-
-        # Session refresh, logout, and subsequent login continue working normally.
-        refresh_res = client.post("/api/v1/auth/refresh", headers=CSRF_HEADERS)
-        assert refresh_res.status_code == 200
-        assert "refreshToken" not in refresh_res.json()
-        assert refresh_res.json()["accessToken"]
-
-        logout_res = client.post("/api/v1/auth/logout", headers=CSRF_HEADERS)
-        assert logout_res.status_code == 200
-
-        login_res = client.post(
-            "/api/v1/auth/login",
-            json={
-                "email": instant_email,
-                "password": "InstantPassword123!",
-            },
-        )
-        assert login_res.status_code == 200
-        assert login_res.json()["user"]["isVerified"] is True
-        assert "refreshToken" not in login_res.json()
-
-        # Duplicate email still returns 409 and rate limiting remains enforced when verification is disabled.
-        dup_res = client.post(
-            "/api/v1/auth/register",
-            json={
-                "fullName": "Duplicate Friend",
-                "email": instant_email,
-                "password": "InstantPassword123!",
-            },
-        )
-        assert dup_res.status_code == 409
-
-        client.app.state.auth_rate_limiter._hits.clear()
-        for idx in range(10):
-            resp = client.post(
-                "/api/v1/auth/register",
-                json={
-                    "fullName": f"Rate Friend {idx}",
-                    "email": f"rate_friend_{idx}@orbitflow.com",
-                    "password": "InstantPassword123!",
-                },
-            )
-            assert resp.status_code == 201
-        limited_reg = client.post(
-            "/api/v1/auth/register",
-            json={
-                "fullName": "Rate Friend 10",
-                "email": "rate_friend_10@orbitflow.com",
-                "password": "InstantPassword123!",
-            },
-        )
-        assert limited_reg.status_code == 429
-        assert "retry-after" in {k.lower() for k in limited_reg.headers.keys()}
-    finally:
-        monkeypatch.delenv("REQUIRE_EMAIL_VERIFICATION", raising=False)
-        get_settings.cache_clear()
 
 
 

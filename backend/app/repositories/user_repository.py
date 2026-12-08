@@ -14,6 +14,10 @@ class UserRepository(BaseRepository):
         stmt = select(User).where(func.lower(User.email) == email.lower())
         return self.db.scalar(stmt)
 
+    def get_by_google_sub(self, google_sub: str) -> User | None:
+        stmt = select(User).where(User.google_sub == google_sub)
+        return self.db.scalar(stmt)
+
     def get_by_member_id(self, member_id: str) -> User | None:
         stmt = select(User).where(User.member_id == member_id)
         return self.db.scalar(stmt)
